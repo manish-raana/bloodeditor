@@ -1,0 +1,20 @@
+Package {
+    name: "bloodeditor"
+    version: "0.2.0"
+    entry: "bloodeditor.main"
+    src: "."
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["be_*", "blood_mac_set_external_texture"]
+        macos: Link {
+            c_sources: ["native/media.m", "native/text.m", "native/motion.m", "native/sound.m", "native/tone.m", "native/edit.m", "native/timeline.m", "native/export.m", "native/window.m"]
+            c_flags: ["-fobjc-arc", "-Wall"]
+            frameworks: ["Accelerate", "AVFoundation", "AppKit", "AudioToolbox", "CoreImage", "CoreMedia", "CoreText", "CoreVideo", "ImageIO", "MediaToolbox", "QuartzCore", "UniformTypeIdentifiers", "Vision"]
+        }
+    }
+}

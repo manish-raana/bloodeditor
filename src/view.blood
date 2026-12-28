@@ -1,0 +1,305 @@
+/// The window's frame: the title bar, the library, menus, and whichever screen is open.
+/// Drawing never changes the state; every control sends a `Msg`.
+namespace bloodeditor
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let editing = a.page == .Edit && a.stage != .Empty && !a.session.versions.is_empty()
+    v.stack("app", ui.Box { style: filled(mut v, BACK), ..ui.Box.fill() }) { mut v =>
+        v.col("shell", ui.Box { gap: 0.0, ..ui.Box.fill() }) { mut v =>
+            if a.top_h() > 0.0 { top_bar(a, editing, mut v) }
+            if editing {
+                v.col("work", ui.Box { gap: 0.0, w: .Fill, h: .Fixed { pt: a.win_h - a.top_h() } }) { mut v =>
+                    v.row("upper", ui.Box { gap: 0.0, align: .Start, w: .Fill, h: .Fixed { pt: a.body_h() } }) { mut v =>
+                        if a.has_side() { library(a, mut v) }
+                        center(a, mut v)
+                        if a.panel_w() > 0.0 { panel(a, mut v) }
+                    }
+                    if a.timeline_h() > 0.0 { timeline(a, mut v) }
+                }
+            } else { home(a, mut v) }
+        }
+        menus(a, mut v)
+        if a.exporting && editing { export_sheet(a, mut v) }
+        if a.hover && editing { drop_target(a, mut v) }
+    }
+    keys(a, editing, mut v)
+}
+
+/// Shortcuts. A text field that has the keyboard gets plain keys first.
+priv fn keys(a: App, editing: bool, mut v: ui.View<Msg>) {
+    let cmd = ui.Mods { cmd: true }
+    let none = ui.Mods {}
+    v.key(.Char { ch: 110u32 }, cmd, .NewVideo)
+    v.key(.Char { ch: 111u32 }, cmd, .PickClip)
+    v.key(.Escape, none, .Escape)
+    if !editing { v.key(.Enter, none, .Begin); return }
+    if a.exporting { return }
+    v.key(.Char { ch: 122u32 }, cmd, .Undo)
+    v.key(.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, .Redo)
+    v.key(.Char { ch: 101u32 }, cmd, .Exporter { on: true })
+    v.key(.Char { ch: 107u32 }, cmd, .Focus)
+    v.key(.Char { ch: 98u32 }, cmd, .Split)
+    v.key(.Char { ch: 48u32 }, cmd, .Fit)
+    v.key(.Char { ch: 61u32 }, cmd, .Zoom { by: 1.4 })
+    v.key(.Char { ch: 45u32 }, cmd, .Zoom { by: 1.0 / 1.4 })
+    v.key(.Enter, none, if a.naming is .Some(_) { .Named } else if a.typing { .Typed } else if a.field.value.trim().is_empty() && (a.pick is .Caption { word: _ } || a.pick is .Title { a: _ }) { .Type } else { .Send })
+    if a.typing || a.naming is .Some(_) { return }
+    v.key(.Space, none, .PlayPause)
+    v.key(.Char { ch: 106u32 }, none, .Rate { speed: -1.0 })
+    v.key(.Char { ch: 107u32 }, none, .Pause)
+    v.key(.Char { ch: 108u32 }, none, .Rate { speed: 1.0 })
+    v.key(.Home, none, .Seek { t: 0.0 })
+    v.key(.End, none, .Seek { t: a.length })
+    v.key(.Backspace, none, .Delete)
+    v.key(.Delete, none, .Delete)
+    // With a caption or title selected, Option and the arrows move it.
+    let opt = ui.Mods { opt: true }
+    v.key(.Left, none, .Frame { by: -1.0 })
+    v.key(.Right, none, .Frame { by: 1.0 })
+    v.key(.Left, ui.Mods { shift: true }, .Frame { by: -10.0 })
+    v.key(.Right, ui.Mods { shift: true }, .Frame { by: 10.0 })
+    v.key(.Left, opt, .Nudge { x: -0.005, y: 0.0 })
+    v.key(.Right, opt, .Nudge { x: 0.005, y: 0.0 })
+    v.key(.Up, opt, .Nudge { x: 0.0, y: -0.005 })
+    v.key(.Down, opt, .Nudge { x: 0.0, y: 0.005 })
+    v.key(.Up, none, .Skip { on: false })
+    v.key(.Down, none, .Skip { on: true })
+}
+
+// MARK: Title bar
+
+priv fn top_bar(a: App, editing: bool, mut v: ui.View<Msg>) {
+    let h = a.top_h()
+    v.col("top", ui.Box { gap: 0.0, w: .Fill, h: .Fixed { pt: h }, style: filled(mut v, if a.alone { BACK } else { SIDE }) }) { mut v =>
+        if a.alone { return }
+        v.row("bar", ui.Box { h: .Fixed { pt: h - 1.0 }, gap: 2.0, align: .Center, pad: ui.Insets { left: a.lead(), right: 12.0 } }) { mut v =>
+            tool(mut v, "library", "sidebar.left", if a.has_side() { "Hide library" } else { "Show library" }, a.has_side(), editing, .Library)
+            tool(mut v, "home", "square.grid.2x2", "All videos", !editing, true, .Home)
+            over_by(mut v, "gap", 4.0)
+            for i in 0..a.tabs.len() { tab(a, i, mut v) }
+            tool(mut v, "new", "plus", "New video", false, true, .NewVideo)
+            push(mut v, "push")
+            if editing {
+                tool(mut v, "undo", "arrow.uturn.backward", "Undo (⌘Z)", false, a.session.undo_to() is .Some(_) && a.asking is .None, .Undo)
+                tool(mut v, "redo", "arrow.uturn.forward", "Redo (⇧⌘Z)", false, !a.session.ahead.is_empty() && a.asking is .None, .Redo)
+                opener(mut v, "version", "clock.arrow.circlepath", "Version ${a.session.current + 1}", a.menu == .History, true, .Open { menu: .History })
+                tool(mut v, "alone", "rectangle.inset.filled", "Just the preview", false, true, .Alone { on: true })
+                tool(mut v, "panel", "sidebar.right", if a.settings.space.panel { "Hide side panel" } else { "Show side panel" }, a.settings.space.panel, true, .Panel)
+                over_by(mut v, "g", 4.0)
+                if a.saving is .Running { done } { button(mut v, "export", "Exporting ${(done * 100.0).to_u64()}%", .Quiet, true, .Exporter { on: true }) }
+                else { button(mut v, "export", "Export", .Main, a.stage == .Ready && !a.is_busy(), .Exporter { on: true }) }
+            }
+        }
+        rule_across(mut v, "edge")
+    }
+}
+
+priv fn tab(a: App, i: u64, mut v: ui.View<Msg>) {
+    let path = a.tabs[i]
+    let here = a.page == .Edit && path == a.session.path
+    let w = a.tab_w()
+    let st = v.style(ui.Style { bg: .Some(if here { rgb(HOVER) } else { ui.Color.clear() }), hover_bg: .Some(rgb(if here { HOVER } else { RAISED })), radius: 6.0, clip_children: true, ..ui.Style.plain() })
+    v.row_at("tab", i, ui.Box { gap: 4.0, align: .Center, style: st, pad: ui.Insets { left: 9.0, right: 3.0 }, ..ui.Box.fixed(w, 28.0) }) { mut v =>
+        let over = v.hover_within(v.scope_id())
+        if w > 60.0 { fitted(mut v, "name", stem(path), w - 40.0, 12.0, MEDIUM, if here { INK } else { DIM }) }
+        push(mut v, "push")
+        if a.is_busy() && path == a.session.path { ui.kit.spinner(mut v, "spin", 12.0, rgb(DIM)); over_by(mut v, "g", 4.0) } else if over || here { tool_of(mut v, "close", "xmark", "Close ${stem(path)}", 20.0, 9.0, false, true, .CloseTab { path: path.clone() }) }
+    }
+    v.on_click(.OpenClip { path: path.clone() })
+}
+
+fn slot_of(a: App, path: str) -> u32 {
+    for it in a.library { if it.path == path { return it.slot } }
+    0u32
+}
+
+// MARK: Library
+
+priv fn library(a: App, mut v: ui.View<Msg>) {
+    v.row("library", ui.Box { gap: 0.0, style: filled(mut v, SIDE), ..ui.Box.fixed(SIDE_W, a.body_h()) }) { mut v =>
+        v.col("side", ui.Box { gap: 0.0, pad: ui.Insets { left: 8.0, right: 8.0, top: 8.0 }, ..ui.Box.fixed(SIDE_W - 1.0, a.body_h()) }) { mut v =>
+            v.text_field("find", "Search videos", a.find, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: field_style(mut v, a.find.value.is_empty(), 12.0) }, { move change => .Find { change } })
+            drop_by(mut v, "g", 8.0)
+            v.scroll("videos", ui.Box { gap: 2.0, pad: ui.Insets { bottom: 8.0 }, ..ui.Box.fill() }) { mut v =>
+                let shown: u64 = 0
+                for i in 0..a.library.len() {
+                    let it = a.library[i]
+                    if !matches(it.title, a.find.value) { continue }
+                    shown += 1
+                    library_item(a, it, i, mut v)
+                }
+                if shown == 0 { v.col("none", ui.Box { pad: ui.Insets { left: 6.0, top: 4.0 } }) { mut v => small(mut v, "text", if a.library.is_empty() { "No videos yet" } else { "Nothing called that" }, 12.0, FAINT) } }
+            }
+        }
+        rule_down(mut v, "edge", a.body_h())
+    }
+}
+
+priv fn library_item(a: App, it: Item, i: u64, mut v: ui.View<Msg>) {
+    let on = it.path == a.session.path
+    let st = v.style(ui.Style { bg: .Some(if on { rgb(HOVER) } else { ui.Color.clear() }), hover_bg: .Some(rgb(if on { HOVER } else { RAISED })), radius: 6.0, ..ui.Style.plain() })
+    v.row_ix(i, ui.Box { h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, style: st, pad: ui.Insets { left: 6.0, right: 4.0 } }) { mut v =>
+        picture(mut v, "still", it.slot, 25.0, 34.0, 4.0)
+        v.col("words", ui.Box { gap: 0.0 }) { mut v =>
+            fitted(mut v, "name", it.title, SIDE_W - 84.0, 12.5, MEDIUM, INK)
+            small(mut v, "when", "${short_clock(it.length)} · ${ago(a.now, it.edited)}", 11.0, FAINT)
+        }
+        if a.opening == .Some(it.path.clone()) { ui.kit.spinner(mut v, "spin", 13.0, rgb(DIM)) }
+    }
+    v.on_click(.OpenClip { path: it.path.clone() })
+}
+
+/// What went wrong, or where the export went.
+fn notice(a: App, w: f32, mut v: ui.View<Msg>) {
+    v.row("notice", ui.Box { gap: 8.0, align: .Center, style: filled(mut v, RAISED), pad: ui.Insets { left: 14.0, right: 8.0 }, ..ui.Box.fixed(w, 48.0) }) { mut v =>
+        let bad = a.trouble is .Some(_)
+        symbol(mut v, "icon", if bad { "exclamationmark.triangle.fill" } else { "checkmark.circle.fill" }, 13.0, if bad { GOLD } else { GREEN })
+        if a.trouble is .Some(why) { v.text_box("text", why, .Fill, .Hug, ink(mut v, 12.5, INK)) }
+        else if a.saving is .Saved { path, facts } {
+            v.text_box("text", "Saved “${stem(path)}”. $facts", .Fill, .Hug, ink(mut v, 12.5, INK))
+            button_h(mut v, "open", "Open video", .Quiet, true, 26.0, .Play)
+            button_h(mut v, "reveal", "Show in Finder", .Quiet, true, 26.0, .Reveal)
+        }
+        tool_of(mut v, "ok", "xmark", "Dismiss", 24.0, 10.0, false, true, .Dismiss)
+    }
+}
+
+priv fn drop_target(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { overlay: true, bg: .Some(tint(BACK, 0.8)), border_w: 2.0, border: .Some(rgb(PICKED)), ..ui.Style.plain() })
+    v.col("drop", ui.Box { align: .Center, justify: .Center, gap: 6.0, style: st, ..ui.Box.fixed(a.win_w, a.win_h) }) { mut v =>
+        symbol(mut v, "icon", "arrow.down.to.line", 22.0, INK)
+        bold(mut v, "text", "Drop a video to open it, or a song to add it", 14.0, INK)
+    }
+}
+
+// MARK: Menus
+
+/// Where a menu's top right or top left corner goes.
+/// A menu covers the window, so the window's own shortcuts are off and it needs these.
+priv fn menu_keys(a: App, mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, .Escape)
+    if a.naming is .Some(_) { v.key(.Enter, ui.Mods {}, .Named) }
+}
+
+/// The type, font and animation lists open inside the properties panel instead.
+fn floats(m: Menu) -> bool { match m { .None | .Font | .Anim | .Kind => false, _ => true } }
+
+priv fn menus(a: App, mut v: ui.View<Msg>) {
+    if !floats(a.menu) { return }
+    let w = a.win_w
+    let panel_x = w - a.panel_w()
+    let bottom = a.top_h() + a.body_h()
+    let (x, y, wide): (f32, f32, f32) = match a.menu {
+        .History => (w - 12.0 - 340.0, a.top_h() - 2.0, 340.0)
+        .Model => if a.page == .Home { ((w - home_w(a)) / 2.0 + 44.0, home_menu_y(a), 250.0) } else { (panel_x + 14.0, bottom - 54.0 - model_rows(a) * 42.0 - 10.0, 250.0) }
+        .Effort => if a.page == .Home { ((w - home_w(a)) / 2.0 + 130.0, home_menu_y(a), 230.0) } else { (panel_x + 90.0, bottom - 54.0 - 136.0, 230.0) }
+        .Aspect => (stage_right(a) - 288.0, a.top_h() + (if a.notice() { 48.0 } else { 0.0 }) + 44.0, 190.0)
+        .Scale => (stage_right(a) - 212.0, a.top_h() + (if a.notice() { 48.0 } else { 0.0 }) + 44.0, 130.0)
+        .Quality => (stage_right(a) - 150.0, a.top_h() + (if a.notice() { 48.0 } else { 0.0 }) + 44.0, 200.0)
+        _ => (0.0, 0.0, 0.0)
+    }
+    v.stack("menus", ui.Box.fixed(w, a.win_h)) { mut v =>
+        v.rect("away", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()), ..ui.Style.plain() }), ..ui.Box.fixed(w, a.win_h) })
+        v.on_click(.Open { menu: a.menu })
+        v.row("line", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.num.clamp(x, 8.0, std.num.max(w - wide - 8.0, 8.0)), top: std.num.max(y, 8.0) } }) { mut v =>
+            if a.menu == .History { history(a, wide, mut v); return }
+            v.col("menu", ui.Box { w: .Fixed { pt: wide }, gap: 0.0, style: menu_style(mut v), pad: ui.Insets.all(5.0) }) { mut v => menu_keys(a, mut v); menu_rows(a, mut v) }
+        }
+    }
+}
+
+priv fn model_rows(a: App) -> f32 { if a.codex { 5.0 } else { 4.0 } }
+
+fn menu_rows(a: App, mut v: ui.View<Msg>) {
+    let m = a.settings.model
+    match a.menu {
+        .Model => {
+            choice(mut v, "m0", "Claude", "The model Claude Code is set to", m.is_empty(), .Model { name: "" })
+            choice(mut v, "m1", "Opus", "Best judgement on bigger edits", m == "opus", .Model { name: "opus" })
+            choice(mut v, "m2", "Sonnet", "A good balance", m == "sonnet", .Model { name: "sonnet" })
+            choice(mut v, "m3", "Haiku", "Fastest, for small changes", m == "haiku", .Model { name: "haiku" })
+            if a.codex { choice(mut v, "m4", "Codex", "Uses the Codex app on this Mac", m == "codex", .Model { name: "codex" }) }
+        }
+        .Effort => {
+            let e = a.settings.effort
+            choice(mut v, "e0", "Quick", "Answers in a few seconds", e == "low", .Effort { name: "low" })
+            choice(mut v, "e1", "Balanced", "Thinks a little first", e == "medium", .Effort { name: "medium" })
+            choice(mut v, "e2", "Careful", "Slower, for tricky edits", e == "high", .Effort { name: "high" })
+        }
+        .Aspect => {
+            let i: u64 = 0
+            for (name, label) in shapes() { choice(mut v, "a$i", label, "", a.plan.aspect == name, .Edit { c: .Aspect { name: name.clone() }, live: false }); i += 1 }
+        }
+        .Scale => {
+            let sizes: [f64; 4] = [1.0, 1.5, 2.0, 3.0]
+            for i in 0..4u64 { let s = sizes[i]; choice(mut v, "s$i", if s == 1.0 { "Fit" } else { "${(s * 100.0).to_u64()}%" }, "", a.scale == s, .Scale { by: if s == 1.0 { 0.0 } else { s / a.scale } }) }
+        }
+        .Quality => {
+            choice(mut v, "q0", "Full", "Sharpest preview", !a.settings.space.half, .Quality { half: false })
+            choice(mut v, "q1", "Half", "Smoother on big clips", a.settings.space.half, .Quality { half: true })
+        }
+        .Font => { let i: u64 = 0; let now = font_label(a.styled().font); for f in fonts() { choice(mut v, "f$i", f, "", f == now, .Edit { c: .Font { name: f.clone() }, live: false }); i += 1 } }
+        .Kind => { let i: u64 = 0; let now = a.kind_now(); for (n, l) in kinds() { choice(mut v, "k$i", l, "", n == now, .Edit { c: .Kind { name: n.clone() }, live: false }); i += 1 } }
+        .Anim => { let i: u64 = 0; let now = a.styled().anim; for (n, l) in anims() { choice(mut v, "n$i", l, "", n == now, .Edit { c: .Anim { name: n.clone() }, live: false }); i += 1 } }
+        _ => {}
+    }
+}
+
+/// The frame shapes offered, by the name a plan keeps.
+fn shapes() -> Vec<(str, str)> { [("", "Original"), ("9:16", "9:16  Vertical"), ("16:9", "16:9  Wide"), ("1:1", "1:1  Square"), ("4:5", "4:5  Portrait")] }
+
+/// Every version, the newest first, with what each changed.
+priv fn history(a: App, wide: f32, mut v: ui.View<Msg>) {
+    v.col("history", ui.Box { w: .Fixed { pt: wide }, gap: 0.0, style: menu_style(mut v), pad: ui.Insets { left: 6.0, right: 6.0, top: 6.0, bottom: 6.0 } }) { mut v =>
+        menu_keys(a, mut v)
+        v.row("head", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets { left: 8.0, right: 4.0 } }) { mut v =>
+            bold(mut v, "title", "History", 13.0, INK)
+            push(mut v, "push")
+            small(mut v, "hint", if a.compare is .Some(_) { "Previewing" } else { "Select one to preview it" }, 11.0, FAINT)
+        }
+        let n = a.session.versions.len()
+        let high: f32 = 0.0
+        for i in 0..n { high += history_h(a, i) + 2.0 }
+        v.scroll("rows", ui.Box { gap: 2.0, w: .Fill, h: .Fixed { pt: std.num.min(high, a.win_h * 0.6) } }) { mut v => for k in 0..n { history_row(a, n - 1 - k, mut v) } }
+    }
+}
+
+priv fn history_card(a: App, i: u64) -> Option<Card> { if i < a.history.len() { a.history[i].clone() } else { .None } }
+priv fn history_open(a: App, i: u64) -> bool { a.compare == .Some(i) || (a.compare is .None && i == a.session.current) }
+priv fn history_h(a: App, i: u64) -> f32 {
+    let rows = if history_card(a, i) is .Some(c) { std.num.min(c.rows.len(), 3) } else { 0 }
+    42.0 + rows.to_f32() * 17.0 + (if history_open(a, i) { 32.0 } else { 0.0 })
+}
+
+priv fn history_row(a: App, i: u64, mut v: ui.View<Msg>) {
+    let ver = a.session.versions[i]
+    let open = history_open(a, i)
+    let st = v.style(ui.Style { overlay: true, bg: .Some(rgb(if open { HOVER } else { RAISED })), hover_bg: .Some(rgb(HOVER)), radius: 6.0, ..ui.Style.plain() })
+    if a.naming == .Some(i) {
+        v.col("naming", ui.Box { h: .Fixed { pt: history_h(a, i) }, justify: .Center, style: st, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
+            v.text_field("name", "Version name", a.name, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: field_style(mut v, a.name.value.is_empty(), 13.0) }, { move change => .Naming { change } })
+        }
+        return
+    }
+    v.col_at("version", i, ui.Box { h: .Fixed { pt: history_h(a, i) }, gap: 0.0, style: st, pad: ui.Insets { left: 10.0, right: 8.0, top: 5.0, bottom: 5.0 } }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed { pt: 18.0 }, gap: 8.0, align: .Center }) { mut v =>
+            v.text("n", "${i + 1}", digits(mut v, 12.0, FAINT))
+            fitted(mut v, "label", ver.label, 200.0, 13.0, MEDIUM, INK)
+            push(mut v, "push")
+            if i == a.session.current { small(mut v, "now", "Current", 11.0, PICKED) }
+        }
+        v.row("when", ui.Box { h: .Fixed { pt: 14.0 }, pad: ui.Insets { left: 16.0 } }) { mut v => small(mut v, "at", if i == 0 { "As recorded" } else { ago(a.now, ver.at) }, 11.0, FAINT) }
+        if history_card(a, i) is .Some(c) {
+            for k in 0..std.num.min(c.rows.len(), 3) { v.row_at("change", k, ui.Box { h: .Fixed { pt: 17.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: 16.0 } }) { mut v => small(mut v, "name", c.rows[k].name, 11.5, DIM); small(mut v, "to", if c.rows[k].from.is_empty() { c.rows[k].to.clone() } else { "${c.rows[k].from} → ${c.rows[k].to}" }, 11.5, INK) } }
+        }
+        if open {
+            drop_by(mut v, "g", 5.0)
+            v.row("do", ui.Box { h: .Fixed { pt: 26.0 }, gap: 4.0, align: .Center, pad: ui.Insets { left: 14.0 } }) { mut v =>
+                if i != a.session.current { chip(mut v, "restore", "Restore", a.asking is .None, .GoTo { version: i }) }
+                chip(mut v, "copy", "Duplicate", a.asking is .None, .Copy { version: i })
+                chip(mut v, "rename", "Rename", true, .Rename { version: .Some(i) })
+            }
+        }
+    }
+    v.on_click(.Peek { version: if i == a.session.current { .None } else { .Some(i) } })
+}

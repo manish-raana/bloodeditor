@@ -1,0 +1,160 @@
+/// The middle of the editor: the video with what can be dragged on it, its floating tools, and the
+/// playback bar.
+namespace bloodeditor
+
+fn center(a: App, mut v: ui.View<Msg>) {
+    let w = a.center_w()
+    v.col("center", ui.Box { gap: 0.0, style: filled(mut v, BACK), ..ui.Box.fixed(w, a.body_h()) }) { mut v =>
+        if a.notice() { notice(a, w, mut v) }
+        let (sw, sh) = a.stage()
+        v.stack("stage", ui.Box { style: v.style(ui.Style { clip_children: true, ..ui.Style.plain() }), ..ui.Box.fixed(sw, sh) }) { mut v =>
+            let over = v.hover_within(v.scope_id())
+            let (fw, fh) = a.video_size()
+            v.col("mid", ui.Box { align: .Center, gap: 0.0, pad: ui.Insets { top: std.f32.floor((sh - fh) / 2.0) }, ..ui.Box.fixed(sw, sh) }) { mut v => frame(a, fw, fh, mut v) }
+            // The tools sit beside a tall video, and over a wide one only while the pointer is there.
+            if (sw - fw) / 2.0 > 300.0 || over || a.menu == .Aspect || a.menu == .Scale || a.menu == .Quality { stage_tools(a, sw, mut v) }
+        }
+        playback(a, w, mut v)
+    }
+}
+
+/// Where the stage ends, for menus opened from its tools.
+fn stage_right(a: App) -> f32 { a.win_w - a.panel_w() - 10.0 }
+
+priv fn stage_tools(a: App, sw: f32, mut v: ui.View<Msg>) {
+    v.row("tools", ui.Box { gap: 0.0, align: .Start, pad: ui.Insets { top: 10.0, right: 10.0 }, ..ui.Box.fixed(sw, 44.0) }) { mut v =>
+        push(mut v, "push")
+        let st = v.style(ui.Style { bg: .Some(tint(RAISED, 0.96)), border_w: 1.0, border: .Some(rgb(LINE)), radius: 8.0, ..ui.Style.plain() })
+        v.row("bar", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, gap: 0.0, align: .Center, style: st, pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
+            let ok = a.stage == .Ready
+            opener(mut v, "shape", "", if a.plan.aspect.is_empty() { "Original" } else { a.plan.aspect.clone() }, a.menu == .Aspect, a.can_edit(), .Open { menu: .Aspect })
+            opener(mut v, "scale", "", if a.scale == 1.0 { "Fit" } else { "${(a.scale * 100.0 + 0.5).to_u64()}%" }, a.menu == .Scale, ok, .Open { menu: .Scale })
+            opener(mut v, "quality", "", if a.settings.space.half { "Half" } else { "Full" }, a.menu == .Quality, ok, .Open { menu: .Quality })
+            tool(mut v, "guides", "viewfinder", if a.settings.space.guides { "Hide safe area" } else { "Show safe area" }, a.settings.space.guides, ok, .Guides)
+            tool(mut v, "compare", "square.split.2x1", if a.compare is .Some(_) { "Back to your edit" } else { "Show the original" }, a.compare is .Some(_), ok, .Peek { version: if a.compare is .Some(_) { .None } else { .Some(0) } })
+            tool(mut v, "full", if a.full { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }, if a.full { "Leave full screen" } else { "Full screen" }, a.full, ok, .Full { on: !a.full })
+        }
+    }
+}
+
+/// A rectangle at `r`, given in shares of a `w` by `h` area.
+priv fn shape_at(mut v: ui.View<Msg>, key: str, i: u64, r: Area, w: f32, h: f32, style: ui.StyleId) {
+    let (x, y) = (std.num.clamp(r.x.to_f32() * w, -40.0, w), std.num.clamp(r.y.to_f32() * h, -40.0, h))
+    box_at(mut v, key, i, x, y, r.w.to_f32() * w, r.h.to_f32() * h, style)
+}
+/// A rectangle at `x`, `y` in points. What is left of or above the area is cut off.
+fn box_at(mut v: ui.View<Msg>, key: str, i: u64, x: f32, y: f32, w: f32, h: f32, style: ui.StyleId) {
+    let (x0, y0) = (std.num.max(x, 0.0), std.num.max(y, 0.0))
+    if x + w <= x0 || y + h <= y0 { return }
+    v.col_at(key, i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x0, top: y0 } }) { mut v => v.rect("shape", ui.Box { style, ..ui.Box.fixed(x + w - x0, y + h - y0) }) }
+    v.decorative()
+}
+
+priv fn frame(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
+    v.stack("frame", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0u32)), radius: 4.0, clip_children: true, ..ui.Style.plain() }), ..ui.Box.fixed(w, h) }) { mut v =>
+        if a.seen {
+            if ui.ExternalSlot.new(VIDEO_SLOT) is .Some(slot) {
+                let s = a.scale
+                // The point that stays put when the frame grows so that the middle of the view is `mid`.
+                let st = if s > 1.0 { v.style(ui.Style { scale: s.to_f32(), anchor_x: ((a.mid_x * s - 0.5) / (s - 1.0)).to_f32(), anchor_y: ((a.mid_y * s - 0.5) / (s - 1.0)).to_f32(), ..ui.Style.plain() }) } else { ui.StyleId.none() }
+                v.image_styled("video", ui.Size { w, h }, ui.ImageId.external(slot), st)
+            }
+        } else { v.col("wait", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(w, h) }) { mut v => ui.kit.spinner(mut v, "spin", 18.0, rgb(DIM)) } }
+        v.stack("over", ui.Box.fixed(w, h)) { mut v => overlay(a, w, h, mut v) }
+        v.rect("touch", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()), ..ui.Style.plain() }), ..ui.Box.fixed(w, h) })
+        v.on_input { move ev =>
+            let (x, y) = ((ev.x / w).to_f64(), (ev.y / h).to_f64())
+            match ev.kind {
+                .Down { button, clicks } => if button == .Left { .Send(.Touch { phase: .Down { clicks }, x, y, w: w.to_f64(), h: h.to_f64(), free: ev.mods.cmd }) } else { .Pass }
+                .Move => if a.grab == .None { .Pass } else { .Send(.Touch { phase: .Move, x, y, w: w.to_f64(), h: h.to_f64(), free: ev.mods.cmd }) }
+                .Up { button: _ } => .Send(.Touch { phase: .Up, x, y, w: w.to_f64(), h: h.to_f64(), free: false })
+                .Cancel => .Send(.Touch { phase: .Cancel, x, y, w: w.to_f64(), h: h.to_f64(), free: false })
+                .Wheel { dx, dy, precise: _ } => if ev.mods.cmd { .Send(.Scale { by: std.f64.exp(-dy.to_f64() * 0.01) }) } else if a.scale > 1.0 { .Send(.Pan { dx: (dx / w).to_f64(), dy: (dy / h).to_f64() }) } else { .Pass }
+                _ => .Pass
+            }
+        }
+        if a.typing { typing_box(a, w, h, mut v) }
+    }
+}
+
+priv fn overlay(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let white = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(tint(0xFFFFFFu32, 0.45)), radius: 2.0, ..ui.Style.plain() })
+    if a.settings.space.guides {
+        let (l, t, r, b) = safe_area((w / h).to_f64())
+        shape_at(mut v, "safe", 0, a.in_view(Area { x: l, y: t, w: r - l, h: b - t }), w, h, white)
+    }
+    // Guides that show while something snaps to them.
+    let guide = filled(mut v, PICKED)
+    if a.line_x is .Some(x) { let r = a.in_view(Area { x, y: 0.0, w: 0.0, h: 1.0 }); box_at(mut v, "gx", 0, r.x.to_f32() * w - 0.5, 0.0, 1.0, h, guide) }
+    if a.line_y is .Some(y) { let r = a.in_view(Area { x: 0.0, y, w: 1.0, h: 0.0 }); box_at(mut v, "gy", 0, 0.0, r.y.to_f32() * h - 0.5, w, 1.0, guide) }
+    if a.compare is .None && !a.playing && !a.typing {
+        let on_line = if a.pick is .Caption { word } { if a.line_now() is .Some(i) { word >= a.lines[i].word && word <= a.lines[i].last } else { false } } else { false }
+        if on_line { if a.caption_box is .Some(b) { selection(a, b, w, h, mut v) } }
+        if a.pick is .Title { a: at } { for t in a.plan.titles { if t.a == at && a.time >= to_out(a.segs, t.a) - 0.001 && a.time <= to_out(a.segs, t.b) { if a.title_box is .Some(b) { selection(a, b, w, h, mut v) } } } }
+    }
+    for i in 0..a.marks.len() { let off = a.marks[i].out - a.time; if off < 0.6 && off > -0.6 { spot(a, i, a.marks[i], w, h, mut v) } }
+    if a.drawing is .Some(m) { spot(a, 99, m, w, h, mut v) }
+    if a.compare is .Some(i) {
+        v.row("tag-row", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 10.0, top: 10.0 } }) { mut v =>
+            v.row("tag", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, style: v.style(ui.Style { bg: .Some(tint(0u32, 0.72)), radius: 5.0, ..ui.Style.plain() }), pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v => bold(mut v, "text", if i == 0 { "Original" } else { "Version ${i + 1}" }, 11.5, INK) }
+        }
+    }
+}
+
+/// The outline and corner handles of the selected caption or title.
+priv fn selection(a: App, b: Area, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let r = a.in_view(b)
+    let line = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(rgb(PICKED)), radius: 2.0, ..ui.Style.plain() })
+    shape_at(mut v, "box", 0, r, w, h, line)
+    let knob = v.style(ui.Style { bg: .Some(rgb(0xFFFFFFu32)), border_w: 1.0, border: .Some(rgb(PICKED)), radius: 2.0, ..ui.Style.plain() })
+    let i: u64 = 0
+    for (x, y) in [(r.x, r.y), (r.x + r.w, r.y), (r.x, r.y + r.h), (r.x + r.w, r.y + r.h)] { box_at(mut v, "knob", i, x.to_f32() * w - 4.0, y.to_f32() * h - 4.0, 8.0, 8.0, knob); i += 1 }
+}
+
+/// A mark over the video: a box, or a ring round a point.
+priv fn spot(a: App, i: u64, m: Mark, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let r = a.in_view(Area { x: m.x, y: m.y, w: m.w, h: m.h })
+    let area = m.w > 0.0 && m.h > 0.0
+    let st = v.style(ui.Style { border_w: 2.0, border: .Some(rgb(GOLD)), bg: .Some(tint(GOLD, 0.10)), radius: if area { 4.0 } else { 14.0 }, ..ui.Style.plain() })
+    if area { shape_at(mut v, "spot", i, r, w, h, st) } else { box_at(mut v, "spot", i, r.x.to_f32() * w - 14.0, r.y.to_f32() * h - 14.0, 28.0, 28.0, st) }
+}
+
+/// The field for a caption's or title's words, over where they are.
+priv fn typing_box(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let b = if a.pick is .Title { a: _ } { a.title_box } else { a.caption_box }
+    let y = if b is .Some(r) { let s = a.in_view(r); std.num.clamp((s.y + s.h / 2.0).to_f32() * h - 18.0, 8.0, h - 44.0) } else { h * 0.7 }
+    let wide = std.num.min(w - 16.0, 460.0)
+    v.stack("typing-over", ui.Box.fixed(w, h)) { mut v =>
+        v.col("typing", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.floor((w - wide) / 2.0), top: y } }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(rgb(BACK)), hover_bg: .Some(rgb(BACK)), pressed_bg: .Some(rgb(BACK)), color: .Some(rgb(INK)), caret_ink: .Some(rgb(PICKED)), border_w: 1.5, border: .Some(rgb(PICKED)), radius: 6.0, pad: ui.Insets { left: 10.0, right: 10.0, top: 8.0, bottom: 8.0 }, font: type_of(14.0, MEDIUM), ..ui.Style.plain() })
+            v.text_field("text", if a.pick is .Title { a: _ } { "Title text" } else { "Caption text" }, a.typed, ui.FieldSpec { w: .Fixed { pt: wide }, h: .Fixed { pt: 36.0 }, style: st }, { move change => .Typing { change } })
+        }
+    }
+}
+
+// MARK: Playback
+
+priv fn playback(a: App, w: f32, mut v: ui.View<Msg>) {
+    let ok = a.stage == .Ready
+    let side = std.f32.floor((w - 190.0) / 2.0)
+    v.row("playback", ui.Box { gap: 0.0, align: .Center, ..ui.Box.fixed(w, BAR_H) }) { mut v =>
+        v.row("left", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { left: 14.0 }, ..ui.Box.fixed(side, BAR_H) }) { mut v =>
+            v.text("now", timecode(a.time, a.fps), digits(mut v, 13.0, INK))
+            v.text("of", timecode(a.length, a.fps), digits(mut v, 13.0, FAINT))
+        }
+        v.row("middle", ui.Box { gap: 4.0, align: .Center, justify: .Center, ..ui.Box.fixed(190.0, BAR_H) }) { mut v =>
+            tool(mut v, "back", "backward.end.fill", "Previous clip (↑)", false, ok, .Skip { on: false })
+            tool(mut v, "less", "backward.frame.fill", "Back one frame (←)", false, ok, .Frame { by: -1.0 })
+            round_button(mut v, "play", if a.playing { "pause.fill" } else { "play.fill" }, if a.playing { "Pause (Space)" } else { "Play (Space)" }, 34.0, .Quiet, ok, .PlayPause)
+            tool(mut v, "more", "forward.frame.fill", "Forward one frame (→)", false, ok, .Frame { by: 1.0 })
+            tool(mut v, "next", "forward.end.fill", "Next clip (↓)", false, ok, .Skip { on: true })
+        }
+        v.row("right", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { right: 12.0 }, ..ui.Box.fixed(side, BAR_H) }) { mut v =>
+            push(mut v, "push")
+            if a.loading && !a.playing { small(mut v, "busy", "Updating preview", 11.5, FAINT) }
+            else if a.playing && a.speed != 1.0 { v.text("speed", if a.speed < 0.0 { "Reverse" } else { "2×" }, digits(mut v, 12.0, DIM)) }
+            else if a.session.duration - a.length > 0.05 && side > 250.0 { small(mut v, "saved", "${tenths(a.session.duration - a.length)} shorter than the original", 11.5, FAINT) }
+            if a.alone { tool(mut v, "back", "rectangle.split.3x1", "Show the workspace (Esc)", false, true, if a.full { .Full { on: false } } else { .Alone { on: false } }) }
+        }
+    }
+}

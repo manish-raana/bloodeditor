@@ -1,0 +1,87 @@
+/// Ready-made caption looks, and the fixed meaning of "bigger" and "lower".
+namespace bloodeditor
+
+@derive(Eq, Show)
+pub struct Preset { name: str, style: CaptionStyle }
+
+pub fn presets() -> Vec<Preset> {
+    [
+        Preset { name: "Bold", style: CaptionStyle {} },
+        Preset { name: "Minimal", style: CaptionStyle { size: 0.055, weight: 500, outline: 0.0, shadow: 0.7, anim: "none", font: "SF Pro", per_line: 6, highlight: "#FFFFFF" } },
+        Preset { name: "Karaoke", style: CaptionStyle { size: 0.07, weight: 700, outline: 0.12, anim: "fill", color: "#FFFFFF", highlight: "#5CE1A5", per_line: 5 } },
+        Preset { name: "Editorial", style: CaptionStyle { size: 0.066, weight: 500, outline: 0.0, shadow: 0.6, font: "New York", anim: "fade", per_line: 6, leading: 1.22, highlight: "#FFFFFF" } },
+        Preset { name: "Cinematic", style: CaptionStyle { size: 0.046, weight: 500, outline: 0.0, shadow: 0.8, font: "SF Pro", spacing: 0.06, y: 0.84, anim: "fade", per_line: 7, highlight: "#FFFFFF" } },
+        Preset { name: "Podcast", style: CaptionStyle { size: 0.06, weight: 700, outline: 0.0, shadow: 0.0, back: 0.82, back_color: "#111113", anim: "highlight", highlight: "#7DB7FF", per_line: 5 } },
+        Preset { name: "Word by word", style: CaptionStyle { size: 0.12, weight: 900, outline: 0.14, anim: "word", per_line: 4, y: 0.62, highlight: "#FFFFFF" } },
+        Preset { name: "Relay", style: CaptionStyle { size: 0.078, weight: 800, outline: 0.0, shadow: 0.75, font: "SF Condensed", anim: "highlight", per_line: 5, leading: 1.1, highlight: "#FF5A1F" } },
+    ]
+}
+
+/// Font families offered in the inspector. Each comes with macOS.
+pub fn fonts() -> Vec<str> { ["SF Rounded", "SF Pro", "SF Condensed", "SF Compressed", "New York", "Helvetica Neue", "Avenir Next", "Futura", "Georgia", "Impact", "Menlo"] }
+pub fn font_label(name: str) -> str { if name.is_empty() { "SF Rounded" } else { name.clone() } }
+
+pub fn anims() -> Vec<(str, str)> { [("none", "None"), ("highlight", "Highlight word"), ("fill", "Fill as spoken"), ("word", "One word"), ("pop", "Pop in"), ("fade", "Fade in")] }
+pub fn anim_label(name: str) -> str {
+    for (n, l) in anims() { if n == name { return l.clone() } }
+    name.clone()
+}
+
+/// A size is shown as points on a 1080-wide frame.
+pub fn points(size: f64) -> u64 { (size * 1080.0 + 0.5).to_u64() }
+pub fn percent(v: f64) -> str { "${(v * 100.0 + 0.5).to_u64()}%" }
+
+/// What the size words multiply the current size by.
+pub fn size_step(word: str) -> Option<f64> {
+    match word {
+        "slightly_bigger" => .Some(1.10), "bigger" => .Some(1.20), "much_bigger" => .Some(1.40),
+        "slightly_smaller" => .Some(1.0 / 1.10), "smaller" => .Some(1.0 / 1.20), "much_smaller" => .Some(1.0 / 1.40),
+        _ => .None
+    }
+}
+
+/// How far the position words move captions, as shares of the frame: (right, down).
+pub fn move_step(word: str) -> Option<(f64, f64)> {
+    match word {
+        "slightly_lower" => .Some((0.0, 0.03)), "lower" => .Some((0.0, 0.07)), "much_lower" => .Some((0.0, 0.14)),
+        "slightly_higher" => .Some((0.0, -0.03)), "higher" => .Some((0.0, -0.07)), "much_higher" => .Some((0.0, -0.14)),
+        "slightly_left" => .Some((-0.03, 0.0)), "left" => .Some((-0.07, 0.0)),
+        "slightly_right" => .Some((0.03, 0.0)), "right" => .Some((0.07, 0.0)),
+        _ => .None
+    }
+}
+
+/// How silences are cut at each strength: longest pause kept, and the room before and after sound.
+pub fn silence_level(name: str) -> Option<(f64, f64, f64)> {
+    match name { "gentle" => .Some((0.7, 0.15, 0.2)), "balanced" => .Some((0.4, 0.08, 0.12)), "aggressive" => .Some((0.25, 0.05, 0.07)), "off" => .Some((0.0, 0.08, 0.12)), _ => .None }
+}
+pub fn silence_name(p: Plan) -> str {
+    for n in ["off", "gentle", "balanced", "aggressive"] {
+        if silence_level(n) is .Some((m, b, a)) { if m == p.max_pause && (m == 0.0 || (b == p.pad_before && a == p.pad_after)) { return n.clone() } }
+    }
+    "custom"
+}
+
+pub fn is_hex(c: str) -> bool {
+    if c.len() != 7 || c.byte(0) != 35u8 { return false }
+    for i in 1..7u64 {
+        let b = c.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8)) { return false }
+    }
+    true
+}
+
+const COLOURS: [(str, str); 14] = [
+    ("white", "#FFFFFF"), ("black", "#000000"), ("yellow", "#FFD84D"), ("red", "#FF3B4E"), ("blue", "#4D9BFF"), ("green", "#5CE1A5"),
+    ("orange", "#FF9F45"), ("vermilion", "#FF5A1F"), ("pink", "#FF7EB6"), ("purple", "#B48CFF"), ("cyan", "#5FE0F0"), ("gold", "#D9AF62"), ("gray", "#B8B8C0"), ("grey", "#B8B8C0"),
+]
+pub fn colour_named(name: str) -> Option<str> {
+    for (n, h) in COLOURS { if n == name { return .Some(h.clone()) } }
+    .None
+}
+/// "White", or the hex value when it has no name here.
+pub fn colour_label(hex: str) -> str {
+    let name = upper(hex)
+    for (n, h) in COLOURS { if h == name { name = "${upper(n[0..1].clone())}${n[1..n.len()].clone()}"; break } }
+    name
+}

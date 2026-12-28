@@ -1,0 +1,289 @@
+/// Where everything is: the window's regions, the timeline's tracks, and the mapping between points
+/// on screen, moments in the video and places in its frame. Drawing and pointing use the same
+/// numbers, so what is clicked is what is seen.
+namespace bloodeditor
+
+pub const TOP_H: f32 = 44.0
+pub const SIDE_W: f32 = 236.0
+/// The playback bar under the preview, and the timeline's toolbar.
+pub const BAR_H: f32 = 44.0
+pub const TOOLS_H: f32 = 36.0
+/// The track names left of the timeline, and the room right of it.
+pub const NAMES_W: f32 = 108.0
+pub const TAIL_W: f32 = 16.0
+pub const STAGE_PAD: f32 = 16.0
+/// The controls at the right of the title bar, and the tabs left of them.
+pub const RIGHT_W: f32 = 318.0
+pub const TAB_W: f32 = 150.0
+pub const PANEL_TABS_H: f32 = 40.0
+/// Where the title bar's controls start, right of the window's own buttons.
+pub const LEAD_W: f32 = 80.0
+
+// MARK: Regions
+
+/// The title bar is out of the way when only the preview shows.
+pub fn App.top_h(a: App) -> f32 { if !a.alone { TOP_H } else if a.full { 0.0 } else { 28.0 } }
+pub fn App.lead(a: App) -> f32 { if a.full { 10.0 } else { LEAD_W } }
+/// How wide an open video's tab is, and where the tabs end.
+pub fn App.tab_w(a: App) -> f32 {
+    let room = a.win_w - a.lead() - 64.0 - (if a.page == .Edit { RIGHT_W } else { 20.0 }) - 30.0
+    std.num.clamp(room / std.num.max(a.tabs.len(), 1).to_f32() - 2.0, 40.0, TAB_W)
+}
+pub fn App.tabs_end(a: App) -> f32 { a.lead() + 64.0 + (a.tab_w() + 2.0) * a.tabs.len().to_f32() + 30.0 }
+
+pub fn App.panel_w(a: App) -> f32 { if a.page != .Edit || !a.settings.space.panel || a.alone { 0.0 } else { std.num.clamp(a.settings.space.panel_w.to_f32(), 300.0, 480.0) } }
+/// The library only opens in the editor when the video keeps enough room.
+pub fn App.has_side(a: App) -> bool { a.page == .Edit && a.settings.space.library && !a.alone && a.win_w - a.panel_w() - SIDE_W >= 420.0 }
+pub fn App.center_w(a: App) -> f32 { std.num.max(a.win_w - a.panel_w() - (if a.has_side() { SIDE_W } else { 0.0 }), 120.0) }
+pub fn App.timeline_h(a: App) -> f32 { if a.alone { 0.0 } else { std.num.clamp(a.settings.space.timeline_h.to_f32(), 196.0, std.num.max(a.win_h * 0.55, 196.0)) } }
+pub fn App.body_h(a: App) -> f32 { std.num.max(a.win_h - a.top_h() - a.timeline_h(), 160.0) }
+/// The space the preview can use.
+pub fn App.stage(a: App) -> (f32, f32) { (a.center_w(), a.body_h() - BAR_H - (if a.notice() { 48.0 } else { 0.0 })) }
+/// A message bar is open over the preview.
+pub fn App.notice(a: App) -> bool { a.page == .Edit && (a.trouble is .Some(_) || (a.saving is .Saved { path: _, facts: _ } && !a.exporting)) }
+
+/// The preview's size: the finished video's shape, as big as fits.
+pub fn App.video_size(a: App) -> (f32, f32) {
+    let (w, h) = a.stage()
+    let room_w = std.num.max(w - STAGE_PAD * 2.0, 60.0)
+    let room_h = std.num.max(h - STAGE_PAD - 6.0, 60.0)
+    let shape = a.plan.shape(a.session.width, a.session.height).to_f32()
+    if room_w / room_h > shape { (std.f32.round(room_h * shape), std.f32.round(room_h)) } else { (std.f32.round(room_w), std.f32.round(room_w / shape)) }
+}
+
+// MARK: Timeline
+
+/// A track's top and height inside the track area; a height of 0 is a hidden track.
+@derive(Copy, Eq, Show)
+pub struct Track { y: f32, h: f32 }
+@derive(Copy, Eq, Show)
+pub struct Tracks { ruler: Track, text: Track, fx: Track, video: Track, audio: Track, music: Track, h: f32 }
+
+pub fn App.tracks(a: App) -> Tracks {
+    let h = std.num.max(a.timeline_h() - TOOLS_H - 8.0, 100.0)
+    let gap: f32 = 3.0
+    let rest = h - 22.0 - 24.0 - 20.0 - 20.0 - gap * 5.0
+    let video = std.f32.round(std.num.clamp(rest * 0.62, 30.0, 110.0))
+    let audio = std.f32.round(std.num.clamp(rest - video, 16.0, 80.0))
+    let y1 = 22.0 + gap
+    let y2 = y1 + 24.0 + gap
+    let y3 = y2 + 20.0 + gap
+    let y4 = y3 + video + gap
+    let y5 = y4 + audio + gap
+    Tracks { ruler: Track { y: 0.0, h: 22.0 }, text: Track { y: y1, h: 24.0 }, fx: Track { y: y2, h: 20.0 }, video: Track { y: y3, h: video }, audio: Track { y: y4, h: audio }, music: Track { y: y5, h: 20.0 }, h: y5 + 20.0 }
+}
+
+pub fn App.lane_w(a: App) -> f32 { std.num.max(a.win_w - NAMES_W - TAIL_W, 100.0) }
+pub fn App.fit_pps(a: App) -> f64 { a.lane_w().to_f64() / std.num.max(a.length, 0.5) }
+/// Points per second on the timeline. Zoomed all the way in, one frame is about a dozen points.
+pub fn App.pps(a: App) -> f64 { std.num.clamp(a.zoom, a.fit_pps(), a.most_pps()) }
+pub fn App.most_pps(a: App) -> f64 { std.num.max(a.fps * 12.0, a.fit_pps()) }
+pub fn App.is_fit(a: App) -> bool { a.pps() <= a.fit_pps() * 1.001 }
+/// The first moment in view.
+pub fn App.from(a: App) -> f64 { std.num.clamp(a.scroll, 0.0, std.num.max(a.length - a.lane_w().to_f64() / a.pps(), 0.0)) }
+pub fn App.x_of(a: App, t: f64) -> f32 { ((t - a.from()) * a.pps()).to_f32() }
+pub fn App.t_of(a: App, x: f32) -> f64 { std.num.clamp(a.from() + x.to_f64() / a.pps(), 0.0, a.length) }
+/// The closest frame boundary.
+pub fn App.on_frame(a: App, t: f64) -> f64 { std.f64.round(t * a.fps) / a.fps }
+
+/// Seconds between ruler numbers: the smallest round step that leaves them room.
+pub fn ruler_step(pps: f64) -> f64 {
+    let steps: [f64; 14] = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0]
+    for s in steps { if s * pps >= 68.0 { return s } }
+    3600.0
+}
+
+/// What is under the pointer on the timeline.
+@derive(Copy, Eq, Show)
+pub enum Hit {
+    None
+    Ruler
+    Caption { i: u64 }
+    Clip { i: u64 }
+    /// A clip's end that can be dragged.
+    Edge { i: u64, left: bool }
+    /// Where something was cut out.
+    Cut { i: u64 }
+    Title { i: u64 }
+    TitleEdge { i: u64, left: bool }
+    Zoom { i: u64 }
+    ZoomEdge { i: u64, left: bool }
+    Song
+}
+
+const GRIP: f32 = 6.0
+/// The height of a cut's marker at the top of the video track.
+pub const FLAG_H: f32 = 11.0
+
+/// Zooms and titles share a track; when both are used each gets half.
+pub fn App.fx_rows(a: App) -> (Track, Track) {
+    let r = a.tracks().fx
+    let p = a.plan
+    if p.zooms.is_empty() || p.titles.is_empty() { (r, r) } else { (Track { y: r.y, h: r.h / 2.0 - 0.5 }, Track { y: r.y + r.h / 2.0 + 0.5, h: r.h / 2.0 - 0.5 }) }
+}
+priv fn inside(r: Track, y: f32) -> bool { y >= r.y && y < r.y + r.h }
+
+pub fn App.hit(a: App, x: f32, y: f32) -> Hit {
+    let tr = a.tracks()
+    if y < tr.ruler.y + tr.ruler.h { return .Ruler }
+    let p = a.plan
+    if inside(tr.text, y) {
+        for i in 0..a.lines.len() { if x >= a.x_of(a.lines[i].a) && x < a.x_of(a.lines[i].b) { return .Caption { i } } }
+        return .None
+    }
+    if inside(tr.fx, y) {
+        if p.zooms_off { return .None }
+        let (top, low) = a.fx_rows()
+        if inside(top, y) {
+            for i in 0..p.titles.len() {
+                let (x0, x1) = (a.x_of(to_out(a.segs, p.titles[i].a)), a.x_of(to_out(a.segs, p.titles[i].b)))
+                if x >= x0 - 2.0 && x < x1 + 2.0 { return if x1 - x0 > 24.0 && x < x0 + GRIP { .TitleEdge { i, left: true } } else if x > x1 - GRIP { .TitleEdge { i, left: false } } else { .Title { i } } }
+            }
+        }
+        if inside(low, y) {
+            for i in 0..p.zooms.len() {
+                let (x0, x1) = (a.x_of(to_out(a.segs, p.zooms[i].a)), a.x_of(to_out(a.segs, p.zooms[i].b)))
+                if x1 - x0 < 1.0 { continue }
+                if x >= x0 - 2.0 && x < x1 + 2.0 { return if x1 - x0 > 24.0 && x < x0 + GRIP { .ZoomEdge { i, left: true } } else if x > x1 - GRIP { .ZoomEdge { i, left: false } } else { .Zoom { i } } }
+            }
+        }
+        return .None
+    }
+    if inside(tr.video, y) && y < tr.video.y + FLAG_H {
+        for i in 0..a.gaps.len() { let d = x - a.x_of(a.gaps[i].at); if d < GRIP && d > -GRIP { return .Cut { i } } }
+    }
+    if inside(tr.video, y) || inside(tr.audio, y) {
+        for i in 0..a.pieces.len() {
+            let c = a.pieces[i]
+            let (x0, x1) = (a.x_of(c.at), a.x_of(c.at + c.b - c.a))
+            if x < x0 || x >= x1 { continue }
+            if x1 - x0 > 20.0 { if x < x0 + GRIP { return .Edge { i, left: true } }; if x >= x1 - GRIP { return .Edge { i, left: false } } }
+            return .Clip { i }
+        }
+        return .None
+    }
+    if inside(tr.music, y) && p.music is .Some(_) { return .Song }
+    .None
+}
+
+/// `t` pulled to the nearest of `to` that is within a few points of it on screen.
+pub fn App.snapped(a: App, t: f64, to: [f64]) -> (f64, bool) {
+    if !a.settings.space.snap { return (t, false) }
+    let reach = 7.0 / a.pps()
+    let best = t
+    let far = reach
+    let hit = false
+    for s in to {
+        let d = if s > t { s - t } else { t - s }
+        if d < far { far = d; best = s; hit = true }
+    }
+    (best, hit)
+}
+
+/// Moments worth stopping at on the timeline: clip edges, captions and the playhead.
+pub fn App.stops(a: App) -> Vec<f64> {
+    let out: Vec<f64> = [0.0, a.length]
+    for c in a.pieces { out.push(c.at) }
+    for l in a.lines { out.push(l.a) }
+    out
+}
+
+// MARK: Frame
+
+/// A rectangle in shares of the frame, from its top left.
+@derive(Copy, Eq, Show)
+pub struct Area { x: f64, y: f64, w: f64, h: f64 }
+
+/// The part of a frame that phones don't cover with their own buttons: left, top, right, bottom.
+pub fn safe_area(shape: f64) -> (f64, f64, f64, f64) { if shape < 0.7 { (0.06, 0.10, 0.88, 0.80) } else { (0.05, 0.05, 0.95, 0.92) } }
+
+@derive(Copy, Eq, Show)
+pub enum Grip { Body, Corner }
+
+/// What a press at `x`, `y` (shares of the frame) lands on in a selected box: a corner or the box.
+pub fn grip_at(b: Area, x: f64, y: f64, w: f64, h: f64) -> Option<Grip> {
+    let px = 11.0 / w
+    let py = 11.0 / h
+    let near_x = (x > b.x - px * 1.6 && x < b.x + px * 0.6) || (x > b.x + b.w - px * 0.6 && x < b.x + b.w + px * 1.6)
+    let near_y = (y > b.y - py * 1.6 && y < b.y + py * 0.6) || (y > b.y + b.h - py * 0.6 && y < b.y + b.h + py * 1.6)
+    if near_x && near_y { return .Some(.Corner) }
+    if x > b.x - px * 0.6 && x < b.x + b.w + px * 0.6 && y > b.y - py * 0.6 && y < b.y + b.h + py * 0.6 { return .Some(.Body) }
+    .None
+}
+
+/// Pulls the centre `c` of a box `size` long to the middle or a safe edge, when within `reach`.
+/// Returns the place and the guide line to show.
+pub fn frame_snap(c: f64, size: f64, lo: f64, hi: f64, reach: f64) -> (f64, Option<f64>) {
+    let d = if c > 0.5 { c - 0.5 } else { 0.5 - c }
+    if d < reach { return (0.5, .Some(0.5)) }
+    let a = c - size / 2.0 - lo
+    if a < reach && a > -reach { return (lo + size / 2.0, .Some(lo)) }
+    let b = c + size / 2.0 - hi
+    if b < reach && b > -reach { return (hi - size / 2.0, .Some(hi)) }
+    (c, .None)
+}
+
+// MARK: Transcript
+
+/// One thing in the transcript: a word, or a pause longer than most, by its number in `App.pauses`.
+@derive(Copy, Eq, Show)
+pub enum Token { Word { i: u64 }, Pause { i: u64 } }
+
+/// One line of the transcript. The first line of a paragraph has the time it starts at.
+@derive(Eq, Show)
+pub struct Wrapped { at: Option<f64>, parts: Vec<Token> }
+
+pub const WORDS_PT: f32 = 14.0
+pub const LINE_H: f32 = 26.0
+pub const SPEAK_H: f32 = 30.0
+pub const PAUSE_W: f32 = 46.0
+pub const LONG_PAUSE: f64 = 0.6
+
+/// Widths of the plain characters of the system font at 14 points, in thousandths of its size.
+const WIDTHS: [u16; 95] = [271, 300, 467, 619, 619, 915, 701, 286, 371, 371, 461, 619, 286, 461, 286, 294, 619, 453, 593, 616, 633, 607, 626, 559, 628, 626, 286, 286, 619, 619, 619, 502, 907, 663, 646, 705, 716, 585, 562, 736, 731, 257, 527, 648, 557, 863, 731, 761, 625, 761, 643, 626, 623, 727, 663, 957, 668, 645, 651, 371, 294, 371, 619, 573, 489, 541, 604, 549, 604, 561, 351, 599, 578, 236, 236, 532, 242, 859, 573, 580, 600, 599, 370, 513, 353, 573, 531, 764, 514, 532, 528, 371, 248, 371, 619]
+
+/// How wide `t` is, near enough to break lines without a window.
+pub fn wide(t: str, pt: f32) -> f32 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(t) {
+        if b >= 32u8 && b < 127u8 { n += WIDTHS[(b - 32u8).to_u64()].to_u64() } else if b >= 0xE3u8 && b < 0xF0u8 { n += 1000 } else if b >= 0xC0u8 { n += 620 }
+    }
+    n.to_f32() / 1000.0 * pt
+}
+
+pub fn wrapped(p: Plan, words: [Word], pauses: [Span], room: f32) -> Vec<Wrapped> {
+    let out: Vec<Wrapped> = []
+    let starts = paragraphs(words)
+    let s: u64 = 0
+    let k: u64 = 0
+    let x: f32 = 0.0
+    for i in 0..words.len {
+        // The pauses before this word.
+        let gap: Vec<u64> = []
+        while k < pauses.len && pauses[k].a < (words[i].s + words[i].e) / 2.0 { if pauses[k].b - pauses[k].a >= LONG_PAUSE { gap.push(k) }; k += 1 }
+        let fresh = s < starts.len() && starts[s] == i
+        if fresh { s += 1; out.push(Wrapped { at: .Some(words[i].s), parts: [] }); x = 0.0 }
+        for g in gap {
+            if x + PAUSE_W > room && x > 0.0 { out.push(Wrapped { at: .None, parts: [] }); x = 0.0 }
+            out[out.len() - 1].parts.push(.Pause { i: g })
+            x += PAUSE_W + 4.0
+        }
+        let t = p.text_of(words, i)
+        let w = wide(if t.is_empty() { words[i].t.clone() } else { t }, WORDS_PT) + 4.0
+        if x + w > room && x > 0.0 { out.push(Wrapped { at: .None, parts: [] }); x = 0.0 }
+        out[out.len() - 1].parts.push(.Word { i })
+        x += w
+    }
+    while k < pauses.len && !out.is_empty() {
+        if pauses[k].b - pauses[k].a >= LONG_PAUSE {
+            if x + PAUSE_W > room && x > 0.0 { out.push(Wrapped { at: .None, parts: [] }); x = 0.0 }
+            out[out.len() - 1].parts.push(.Pause { i: k })
+            x += PAUSE_W + 4.0
+        }
+        k += 1
+    }
+    out
+}
+
+/// How tall a line is: a paragraph's first has its time above it.
+pub fn Wrapped.h(w: Wrapped) -> f32 { if w.at is .Some(_) { LINE_H + SPEAK_H } else { LINE_H } }

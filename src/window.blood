@@ -1,0 +1,277 @@
+/// The app's main loop: runs the window, carries out `App.todo`, and reports back what the video,
+/// the speech helper and the assistant have done.
+namespace bloodeditor
+
+/// A question to the assistant that is being answered.
+linear struct Question { job: Job, codex: bool, seen: u64 }
+
+pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.Host } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let a = App { settings: saved_settings(), library: saved_items(), now: unix_now(), codex: find_tool("codex") is .Some(_) }
+    if a.settings.model == "codex" && !a.codex { a.settings.model = "" }
+    for it in a.library { if it.slot > 0u32 { Native.thumb(it.slot.to_i32(), std.bytes.of_str(it.path)) } }
+    let slot = FIRST_SAMPLE
+    for p in presets() { Native.sample(slot.to_i32(), std.bytes.of_str(std.json.encode(p.style))); slot += 1u32 }
+    Native.quality(if a.settings.space.half { 540.0 } else { 1080.0 })
+    if open is .Some(path) { step(mut a, .OpenClip { path: path.clone() }) }
+    let hearing: Option<Job> = .None
+    let asking: Option<Question> = .None
+    let opening: Option<str> = .None
+    let exporting: Option<str> = .None
+    let looking = false
+    let drops = false
+    let cursor = ui.PointerCursor.Default
+    let size = ui.app.Size { w: std.num.clamp(a.settings.space.win_w, 960.0, 3000.0).to_f32(), h: std.num.clamp(a.settings.space.win_h, 640.0, 2000.0).to_f32() }
+    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(ui.app.Size { w: 960.0, h: 640.0 }) } }
+    while r.next(mut a, { s, mut sh =>
+        sh.window_with(ui.app.MAIN, "Blood Editor", spec)
+        sh.every("tick", std.time.millis(if s.is_lively() { 12 } else { 200 }), .Tick)
+    }, { _, s, mut v => draw(s, mut v) }, update) {
+        let out: Vec<Msg> = []
+        if !drops { drops = Native.accept_drops() == 1 }
+        if dropped_file() is .Some(path) { out.push(.Chosen { path }) }
+        let over = Native.drop_hover() == 1
+        if over != a.hover { out.push(.Hover { on: over }) }
+        a.now = unix_now()
+        let full = Native.is_full() == 1
+        if full != a.full { a.full = full; if !full { a.alone = false; a.job(.Timeline) } }
+        if a.alone { Native.title_hole(0.0, a.lead().to_f64(), 9999.0) } else { Native.title_hole(a.lead().to_f64(), a.tabs_end().to_f64(), (a.win_w - (if a.page == .Edit { RIGHT_W } else { 0.0 })).to_f64()) }
+        if r.window(ui.app.MAIN) is .Some(info) { if info.w != a.win_w || info.h != a.win_h { out.push(.Sized { w: info.w, h: info.h }) } }
+
+        // Show the newest pictures.
+        let frame = Native.frame()
+        let strip = Native.strip()
+        let wave = Native.wave()
+        let slot = if r.window(ui.app.MAIN) is .Some(_) { Native.thumb_ready() } else { 0i32 }
+        let thumb = if slot > 0i32 { Native.thumb_take(slot) } else { 0 }
+        let state = Native.edit_state()
+        if frame != 0 && state == DONE { a.seen = true }
+        if strip != 0 { a.stripped = true }
+        if frame != 0 || strip != 0 || wave != 0 || thumb != 0 {
+            let _ = r.with_window(ui.app.MAIN) { mut w =>
+                if frame != 0 { if ui.ExternalSlot.new(VIDEO_SLOT) is .Some(slot) { let _ = w.bind_external(slot, .PixelBuffer, frame, true) } }
+                if strip != 0 { if ui.ExternalSlot.new(STRIP_SLOT) is .Some(slot) { let _ = w.bind_external(slot, .PixelBuffer, strip, true) } }
+                if wave != 0 { if ui.ExternalSlot.new(WAVE_SLOT) is .Some(slot) { let _ = w.bind_external(slot, .PixelBuffer, wave, true) } }
+                if thumb != 0 { if ui.ExternalSlot.new(slot.to_u32()) is .Some(s) { let _ = w.bind_external(s, .PixelBuffer, thumb, true) } }
+            }
+            r.invalidate(ui.app.MAIN)
+        }
+        let busy = a.stage == .Ready && state == WORKING
+        if busy != a.loading { a.loading = busy; r.invalidate(ui.app.MAIN) }
+        // Where the words are in the frame, so they can be picked up.
+        if a.stage == .Ready && !a.playing && !busy {
+            let (line, title) = text_boxes(a.time)
+            if line != a.caption_box || title != a.title_box { a.caption_box = line; a.title_box = title; r.invalidate(ui.app.MAIN) }
+        }
+        let want = cursor_for(a)
+        if want != cursor { cursor = want; let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.set_cursor(want) } }
+
+        // Do what the last actions asked for.
+        let todo = std.mem.take(mut a.todo)
+        for d in move todo {
+            match move d {
+                .PickClip => {
+                    let opts = ui.desktop.OpenFileOptions { prompt: .Some("Open"), allowed_extensions: ["mp4", "mov", "m4v"] }
+                    let picked = try { ui.desktop.open_files(opts)? } catch { _ => { out.push(.Trouble { why: "The Open window couldn't be shown. You can drop a video here instead." }); .None } }
+                    if picked is .Some(files) { if files.len() > 0 { out.push(.Chosen { path: files[0].clone() }) } }
+                }
+                .PickSong => {
+                    let opts = ui.desktop.OpenFileOptions { prompt: .Some("Add"), allowed_extensions: ["mp3", "m4a", "wav", "aif", "aiff", "aac", "flac", "caf"] }
+                    let picked = try { ui.desktop.open_files(opts)? } catch { _ => { out.push(.Trouble { why: "The Open window couldn't be shown. You can drop a song here instead." }); .None } }
+                    if picked is .Some(files) { if files.len() > 0 { out.push(.Song { path: files[0].clone() }) } }
+                }
+                .Import { path } => {
+                    let real = try { std.sys.Fs.resolve(path)? } catch { _ => path.clone() }
+                    let _ = Native.rate(0.0)
+                    Native.import_clip(std.bytes.of_str(real))
+                    opening = .Some(real)
+                }
+                .Listen => { try { put_job(mut hearing, start_listening(a.session.path)?) } catch { std.sys.IoError { .. } => out.push(.Trouble { why: "The speech helper is missing, so there are no captions." }) } }
+                .FindFaces => { Native.find_faces(); looking = true }
+                .Load { at } => Native.load_edit(std.bytes.of_str(wire(a.plan, a.session.heard(), a.segs)), at, 1)
+                .Quality { short } => Native.quality(short)
+                .Timeline => {
+                    let list: Vec<f64> = []
+                    for c in a.pieces { list.push(c.a); list.push(c.b); list.push(c.at) }
+                    let tr = a.tracks()
+                    if a.timeline_h() > 0.0 && !list.is_empty() { Native.timeline(list, a.from(), a.pps(), a.lane_w().to_f64(), tr.video.h.to_f64(), tr.audio.h.to_f64(), if a.plan.muted { 1 } else { 0 }) }
+                }
+                .Ask { text: _, marks, briefing } => {
+                    try { put_question(mut asking, ask(marks, briefing, a.settings)?) } catch {
+                        NoAnswer { why } => out.push(.NotAnswered { why })
+                        std.sys.IoError { .. } => out.push(.NotAnswered { why: "The assistant couldn't be started. Is ${if a.settings.model == "codex" { "Codex" } else { "Claude Code" }} installed and signed in?" })
+                    }
+                }
+                .StopAsking => match std.mem.take(mut asking) { .Some(q) => { let Question { job, codex: _, seen: _ } = move q; (move job).stop() }, .None => {} }
+                .Play { speed } => { if Native.rate(speed) == 0 && speed != 0.0 { a.playing = false; if speed < 0.0 { out.push(.Trouble { why: "This video can't be played backwards. Use ← to step back a frame at a time." }) } } }
+                .Seek { t } => Native.seek(t)
+                .Full { on } => Native.full(if on { 1 } else { 0 })
+                .SuggestPath => out.push(.PathIs { path: free_path(a.session.path, a.settings.output.codec) })
+                .PickExport => {
+                    let ext = if a.settings.output.codec == "prores" { "mov" } else { "mp4" }
+                    let name = if a.out_path.is_empty() { "${stem(a.session.path)} edited" } else { stem(a.out_path) }
+                    let opts = ui.desktop.SaveFileOptions { prompt: .Some("Choose"), directory: folder(if a.out_path.is_empty() { a.session.path.clone() } else { a.out_path.clone() }), default_name: .Some("$name.$ext"), allowed_extensions: [ext] }
+                    let picked = try { ui.desktop.save_file(opts)? } catch { _ => { out.push(.Trouble { why: "The Save window couldn't be shown. Try again." }); .None } }
+                    if picked is .Some(path) { out.push(.PathIs { path }) }
+                }
+                .Export { path } => {
+                    if start_export(a.plan, a.session.heard(), a.segs, a.settings.output, path) { exporting = .Some(path) } else { out.push(.ExportMoved { state: .No }); out.push(.Trouble { why: media_error() }) }
+                }
+                .StopExport => Native.export_cancel()
+                .Reveal { path } => { let _ = try { ui.desktop.reveal_file(path)? } catch { _ => () } }
+                .Open { path } => { if Native.open(std.bytes.of_str(path)) != 0 { out.push(.Trouble { why: "No app on this Mac could open the video." }) } }
+                .SaveSettings => { try { a.settings.save()? } catch { _ => out.push(.Trouble { why: "Your settings couldn't be saved. Is the disk full?" }) } }
+                .Thumb { slot, path } => Native.thumb(slot.to_i32(), std.bytes.of_str(path))
+                .Forget { path } => { try { hide_item(path)? } catch { _ => out.push(.Trouble { why: "The list couldn't be changed. Is the disk full?" }) } }
+                .CloseClip => { Native.close_clip(); looking = false }
+                .Save => { if !a.session.path.is_empty() { try { a.session.save()? } catch { _ => out.push(.Trouble { why: "Your versions couldn't be saved. Is the disk full?" }) } } }
+            }
+        }
+
+        // See how the slow work is getting on.
+        if opening is .Some(path) {
+            let st = Native.import_state()
+            if st == DONE {
+                let dur = Native.duration()
+                let s = Session.reopen(path, dur) ?? Session.new(path, dur, Native.width(), Native.height())
+                out.push(.Opened { session: move s, env: loudness(), fps: Native.fps() })
+                opening = .None
+            } else if st == FAILED {
+                out.push(.Trouble { why: media_error() })
+                opening = .None
+            }
+        }
+        if looking { if found_faces() is .Some(faces) { looking = false; out.push(.Faces { faces }) } }
+        if poll_job(mut hearing) is .Some((said, _)) {
+            try { out.push(.Heard { words: words_from(said)? }) } catch { NotHeard { why } => out.push(.Trouble { why }) }
+        }
+        match poll_question(mut asking) {
+            .Waiting => {}
+            .Started => out.push(.Step { what: "Preparing edits" })
+            .Done { answer } => out.push(.Answered { answer })
+            .Failed { why } => out.push(.NotAnswered { why })
+        }
+        if exporting is .Some(path) {
+            let st = Native.export_state()
+            let state: Saving = if st == DONE { .Saved { path: path.clone(), facts: export_facts() } } else if st == WORKING { .Running { done: Native.export_progress() } } else { .No }
+            if st == DONE && a.settings.output.subtitles { try { std.sys.Fs.write_atomic("${without_ext(path)}.srt", std.bytes.of_str(srt(a.session.plan(), a.session.heard(), a.segs)))? } catch { _ => out.push(.Trouble { why: "The video is saved, but the subtitle file couldn't be written." }) } }
+            if state != a.saving { out.push(.ExportMoved { state }) }
+            if st == FAILED { out.push(.Trouble { why: media_error() }) }
+            if st != WORKING { exporting = .None }
+        }
+        if a.stage == .Ready && opening is .None && state == DONE {
+            let t = Native.time()
+            let playing = Native.playing() == 1
+            if a.playing != playing || (playing && t != a.time) { out.push(.Clock { t, playing, length: Native.edit_duration() }) }
+        }
+        for m in move out { let _ = r.send(mut a, ui.app.MAIN, move m, update) }
+    }
+    if move hearing is .Some(j) { (move j).stop() }
+    if move asking is .Some(q) { let Question { job, codex: _, seen: _ } = move q; (move job).stop() }
+    Native.close_clip()
+}
+
+priv fn unix_now() -> u64 needs { std.sys.Clock } { (std.num.max(std.sys.Clock.wall().ns, 0) / 1_000_000_000).to_u64() }
+
+priv fn cursor_for(a: App) -> ui.PointerCursor {
+    match a.grab {
+        .Panel { w: _ } => return .ResizeEW, .Height { h: _ } => return .ResizeNS
+        .Edge { c: _, left: _, lo: _, hi: _, x: _ } => return .ResizeEW
+        .Fx { title: _, key: _, part, a: _, b: _, x: _ } => return if part > 0 { .ResizeEW } else { .Default }
+        _ => {}
+    }
+    match a.over { .Edge { i: _, left: _ } | .TitleEdge { i: _, left: _ } | .ZoomEdge { i: _, left: _ } => .ResizeEW, .Cut { i: _ } => .Pointer, _ => .Default }
+}
+
+/// Where the caption and the title are in the frame at `t`.
+fn text_boxes(t: f64) -> (Option<Area>, Option<Area>) needs { Native } {
+    let raw = Vec.filled<f64>(8, 0.0)
+    let bits = Native.text_box(t, mut raw)
+    (if bits % 2 == 1 { .Some(Area { x: raw[0], y: raw[1], w: raw[2], h: raw[3] }) } else { .None }, if bits / 2 % 2 == 1 { .Some(Area { x: raw[4], y: raw[5], w: raw[6], h: raw[7] }) } else { .None })
+}
+
+fn without_ext(path: str) -> str {
+    let i = path.len()
+    while i > 0 && path.byte(i - 1) != 47u8 { i -= 1; if path.byte(i) == 46u8 { return path[0..i].clone() } }
+    path.clone()
+}
+
+/// A name beside the clip that no file has yet.
+fn free_path(clip: str, codec: str) -> str needs { std.sys.Fs } {
+    let dir = folder(clip) ?? ""
+    let ext = if codec == "prores" { "mov" } else { "mp4" }
+    for n in 1..1000u64 {
+        let p = "$dir/${stem(clip)} edited${if n == 1 { "" } else { " $n" }}.$ext"
+        let used = try { std.sys.Fs.exists(p)? } catch { _ => false }
+        if !used { return p }
+    }
+    "$dir/${stem(clip)} edited.$ext"
+}
+
+/// Puts `job` in `slot`, stopping one that is still there.
+priv fn put_job(mut slot: Option<Job>, move job: Job) needs { std.sys.Process } {
+    match std.mem.replace(mut slot, .Some(move job)) { .Some(old) => (move old).stop(), .None => {} }
+}
+
+/// What `slot`'s program wrote, once it is done; the slot is empty again then.
+priv fn poll_job(mut slot: Option<Job>) -> Option<(str, str)> needs { std.sys.Process } {
+    match std.mem.take(mut slot) {
+        .None => .None
+        .Some(j) => {
+            let job = move j
+            if job.poll(0) { return .Some((move job).finish()) }
+            put_job(mut slot, move job)
+            .None
+        }
+    }
+}
+
+priv fn put_question(mut slot: Option<Question>, move q: Question) needs { std.sys.Process } {
+    match std.mem.replace(mut slot, .Some(move q)) { .Some(old) => { let Question { job, codex: _, seen: _ } = move old; (move job).stop() }, .None => {} }
+}
+
+priv enum Asked { Waiting, Started, Done { answer: Answer }, Failed { why: str } }
+
+priv fn poll_question(mut slot: Option<Question>) -> Asked needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    match std.mem.take(mut slot) {
+        .None => .Waiting
+        .Some(q) => {
+            let Question { job, codex, seen } = move q
+            if job.poll(0) {
+                let (said, err) = (move job).finish()
+                return try {
+                    if codex {
+                        let file = try { std.sys.Fs.read_text("${data_dir()}/answer.json")? } catch { _ => "" }
+                        .Done { answer: answer_in(file, err)? }
+                    } else { .Done { answer: answer_from(said, err)? } }
+                } catch { NoAnswer { why } => .Failed { why } }
+            }
+            // The first real output after the greeting means it is writing its answer.
+            let now = job.written()
+            let started = now > seen && seen < 6000 && now >= 6000
+            put_question(mut slot, Question { job: move job, codex, seen: now })
+            if started { .Started } else { .Waiting }
+        }
+    }
+}
+
+/// Saves a picture of each mark and starts the assistant with them.
+priv fn ask(marks: [Mark], briefing: str, set: Settings) -> Question needs { Native, std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoAnswer, std.sys.IoError } {
+    let codex = set.model == "codex"
+    let .Some(program) = find_tool(if codex { "codex" } else { "claude" }) else { fail NoAnswer { why: if codex { "Codex isn't installed any more. Choose another model." } else { "I need Claude Code for this one. Install it from claude.com/claude-code, sign in, then try again. Removing pauses and filler words, and changing captions, work without it." } } }
+    let dir = data_dir()
+    std.sys.Fs.make_dir_all(dir)?
+    let pictures: Vec<Vec<u8>> = []
+    for m in marks {
+        let file = "$dir/mark${pictures.len()}.jpg"
+        if Native.still(m.out, m.x, m.y, m.w, m.h, std.bytes.of_str(file)) != 0 { fail NoAnswer { why: "I couldn't read the spot you pointed at. Try again." } }
+        pictures.push(std.sys.Fs.read(file)?)
+    }
+    if codex {
+        std.sys.Fs.write_atomic("$dir/answer.schema.json", std.bytes.of_str(STRICT))?
+        std.sys.Fs.write_atomic("$dir/answer.json", std.bytes.of_str(""))?
+        return Question { job: start_job(codex_command(program, tool_path(), dir, set, pictures.len()), "${rules()}\n\n$briefing")?, codex, seen: 0 }
+    }
+    Question { job: start_job(claude_command(program, tool_path(), set), message_line(briefing, pictures))?, codex, seen: 0 }
+}

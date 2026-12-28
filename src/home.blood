@@ -1,0 +1,104 @@
+/// The first screen: bring a video and say what to do with it, or pick up an earlier one.
+namespace bloodeditor
+
+const CARD_W: f32 = 150.0
+const CARD_GAP: f32 = 16.0
+
+/// How many videos fit across, and how wide that is.
+fn across(a: App) -> u64 { std.num.clamp(((a.win_w - 96.0 + CARD_GAP) / (CARD_W + CARD_GAP)).to_u64(), 3, 6) }
+fn grid_w(a: App) -> f32 { across(a).to_f32() * (CARD_W + CARD_GAP) - CARD_GAP }
+fn home_w(a: App) -> f32 { std.num.min(grid_w(a), 640.0) }
+priv fn head_room(a: App) -> f32 { std.num.clamp(a.win_h * 0.10, 28.0, 100.0) }
+/// Where a menu under the message box goes.
+fn home_menu_y(a: App) -> f32 { a.top_h() + head_room(a) + 44.0 + (if a.trouble is .Some(_) { 58.0 } else { 0.0 }) + 102.0 + (if a.attached is .Some(_) { 58.0 } else { 0.0 }) }
+
+fn home(a: App, mut v: ui.View<Msg>) {
+    let side = std.f32.floor((a.win_w - grid_w(a)) / 2.0)
+    v.scroll("home", ui.Box { style: filled(mut v, WORK), w: .Fill, h: .Fixed { pt: a.win_h - a.top_h() }, pad: ui.Insets { left: side, right: side, bottom: 40.0 } }) { mut v =>
+        v.col("page", ui.Box { gap: 0.0, align: .Center, w: .Fixed { pt: grid_w(a) } }) { mut v =>
+            drop_by(mut v, "top", head_room(a))
+            v.text("title", "What are you editing?", v.style(ui.Style { color: .Some(rgb(INK)), font: ui.Font { line_height: 28.0, ..type_of(20.0, SEMI) }, ..ui.Style.plain() }))
+            drop_by(mut v, "g1", 16.0)
+            if a.trouble is .Some(_) { v.col("wrong", ui.Box { w: .Hug, h: .Fixed { pt: 58.0 } }) { mut v => notice(a, home_w(a), mut v) } }
+            message(a, mut v)
+            drop_by(mut v, "g2", 36.0)
+            videos(a, mut v)
+        }
+    }
+}
+
+/// The box a video is dropped in and a first request is written in.
+priv fn message(a: App, mut v: ui.View<Msg>) {
+    let w = home_w(a)
+    let shape = v.style(ui.Style { bg: .Some(rgb(SIDE)), border_w: if a.hover { 2.0 } else { 1.0 }, border: .Some(rgb(if a.hover { PICKED } else { 0x3A3A40u32 })), radius: 10.0, ..ui.Style.plain() })
+    v.col("message", ui.Box { w: .Fixed { pt: w }, style: shape, gap: 0.0, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 6.0 } }) { mut v =>
+        if a.attached is .Some(path) {
+            v.row("clip", ui.Box { h: .Fixed { pt: 58.0 }, gap: 10.0, align: .Center, pad: ui.Insets { left: 6.0, right: 4.0 } }) { mut v =>
+                picture(mut v, "still", ATTACHED_SLOT, 32.0, 44.0, 5.0)
+                v.col("words", ui.Box { gap: 0.0 }) { mut v => fitted(mut v, "name", stem(path), w - 140.0, 13.0, MEDIUM, INK); small(mut v, "state", if a.stage == .Opening { "Opening" } else { "Ready to edit" }, 11.5, DIM) }
+                push(mut v, "push")
+                if a.stage != .Opening { tool_of(mut v, "off", "xmark", "Remove this video", 24.0, 10.0, false, true, .Detach) }
+            }
+        }
+        v.stack("words", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 } }) { mut v =>
+            let none = ui.Color.clear()
+            let st = v.style(ui.Style { bg: .Some(none), hover_bg: .Some(none), pressed_bg: .Some(none), color: .Some(rgb(if a.draft.value.is_empty() { FAINT } else { INK })), caret_ink: .Some(rgb(PICKED)), pad: ui.Insets { left: 8.0, right: 8.0, top: 13.0, bottom: 11.0 }, font: type_of(14.0, REGULAR), ..ui.Style.plain() })
+            v.text_field("ask", if a.hover { "Drop it here" } else if a.attached is .Some(_) { "Describe your edit, or press Return to open it" } else { "Drop a video here and describe your edit" }, a.draft, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: st }, { move change => .Draft { change } })
+        }
+        v.row("tools", ui.Box { h: .Fixed { pt: 36.0 }, gap: 0.0, align: .Center }) { mut v =>
+            tool(mut v, "add", "plus", "Choose a video", false, true, .PickClip)
+            opener(mut v, "model", "", model_label(a.settings.model), a.menu == .Model, true, .Open { menu: .Model })
+            opener(mut v, "effort", "", effort_label(a.settings.effort), a.menu == .Effort, true, .Open { menu: .Effort })
+            push(mut v, "push")
+            if a.stage == .Opening { ui.kit.spinner(mut v, "spin", 16.0, rgb(DIM)); over_by(mut v, "g", 6.0) }
+            else if a.attached is .None { button(mut v, "choose", "Choose video", .Main, true, .PickClip) }
+            else { round_button(mut v, "go", "arrow.up", "Start editing", 28.0, .Main, true, .Begin) }
+        }
+    }
+}
+
+priv fn videos(a: App, mut v: ui.View<Msg>) {
+    let n = across(a)
+    let list = [i for i in 0..a.library.len() if matches(a.library[i].title, a.find.value)]
+    v.row("heading", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+        v.text("label", "Your videos", inked(mut v, 14.0, MEDIUM, INK))
+        push(mut v, "push")
+        if a.library.len() > 5 { v.text_field("find", "Search", a.find, ui.FieldSpec { w: .Fixed { pt: 190.0 }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, a.find.value.is_empty(), 12.0) }, { move change => .Find { change } }) }
+    }
+    drop_by(mut v, "g", 10.0)
+    if list.is_empty() {
+        v.row("none", ui.Box { h: .Fixed { pt: 60.0 }, align: .Start }) { mut v => small(mut v, "text", if a.library.is_empty() { "Videos you edit show up here." } else { "Nothing called that." }, 13.0, FAINT) }
+        return
+    }
+    let at: u64 = 0
+    while at < list.len() {
+        v.row_at("line", at, ui.Box { gap: CARD_GAP, pad: ui.Insets { bottom: 20.0 } }) { mut v => for k in at..std.num.min(at + n, list.len()) { video_card(a, a.library[list[k]], k, mut v) } }
+        at += n
+    }
+}
+
+priv fn video_card(a: App, it: Item, i: u64, mut v: ui.View<Msg>) {
+    v.col_at("video", i, ui.Box { w: .Fixed { pt: CARD_W }, gap: 0.0 }) { mut v =>
+        let over = v.hover_within(v.scope_id())
+        let high = std.f32.round(CARD_W * 4.0 / 3.0)
+        v.stack("frame", ui.Box.fixed(CARD_W, high)) { mut v =>
+            picture(mut v, "still", it.slot, CARD_W, high, 8.0)
+            let rim = v.style(ui.Style { border_w: 1.0, border: .Some(tint(0xFFFFFFu32, if over { 0.32 } else { 0.07 })), radius: 8.0, ..ui.Style.plain() })
+            v.col("over", ui.Box { style: rim, gap: 0.0, pad: ui.Insets.all(6.0), ..ui.Box.fixed(CARD_W, high) }) { mut v =>
+                v.row("top", ui.Box { h: .Fixed { pt: 24.0 } }) { mut v =>
+                    push(mut v, "push")
+                    if over { round_button(mut v, "off", "xmark", "Take ${it.title} off the list", 22.0, .Quiet, true, .Forget { path: it.path.clone() }) }
+                }
+                v.spacer("fill", .Fixed { pt: 1.0 }, .Fill)
+                v.row("low", ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
+                    push(mut v, "push")
+                    v.row("tag", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, style: v.style(ui.Style { bg: .Some(tint(0u32, 0.66)), radius: 4.0, ..ui.Style.plain() }), pad: ui.Insets { left: 5.0, right: 5.0 } }) { mut v => v.text("time", short_clock(it.length), digits(mut v, 11.0, INK)) }
+                }
+            }
+        }
+        drop_by(mut v, "g", 6.0)
+        fitted(mut v, "name", it.title, CARD_W - 4.0, 13.0, MEDIUM, INK)
+        small(mut v, "state", if a.opening == .Some(it.path.clone()) { "Opening" } else if a.is_busy() && it.path == a.session.path { "Working on it" } else { "${ago(a.now, it.edited)} · ${if it.versions == 1 { "1 version" } else { "${it.versions} versions" }}" }, 11.5, FAINT)
+    }
+    v.on_click(.OpenClip { path: it.path.clone() })
+}

@@ -1,0 +1,94 @@
+/// What can be read from the transcript without asking anyone: fillers, repeats, long pauses,
+/// paragraphs and search.
+namespace bloodeditor
+
+pub fn lower(t: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(t) { out.push_byte(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }) }
+    out.to_str() ?? t.clone()
+}
+
+/// A word in lower case without the punctuation around it.
+pub fn bare(t: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(lower(t)) { if (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 39u8 || b >= 128u8 { out.push_byte(b) } }
+    out.to_str() ?? ""
+}
+
+/// Sounds that are never a word of their own.
+pub fn is_filler(t: str) -> bool {
+    match bare(t) { "um" | "umm" | "uh" | "uhh" | "uhm" | "er" | "erm" | "hmm" | "mm" | "mhm" => true, _ => false }
+}
+
+pub fn fillers(words: [Word]) -> Vec<u64> { [i for i in 0..words.len if is_filler(words[i].t)] }
+
+/// Runs of one to five words said twice in a row, as the first and last word number of the first go.
+pub fn repeats(words: [Word]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let ws = [bare(w.t) for w in words]
+    let i: u64 = 0
+    while i < ws.len() {
+        let found: u64 = 0
+        for n in [5u64, 4, 3, 2, 1] {
+            if found > 0 || i + 2 * n > ws.len() { continue }
+            let same = true
+            for k in 0..n { if ws[i + k] != ws[i + n + k] || ws[i + k].is_empty() { same = false } }
+            // "had had" and "that that" can be meant; a longer run said twice hardly ever is.
+            if same && n == 1 { match ws[i] { "had" | "that" | "very" | "no" | "really" | "bye" => { same = false }, _ => {} } }
+            if same { found = n }
+        }
+        if found > 0 { out.push((i, i + found - 1)) }
+        i += std.num.max(found, 1)
+    }
+    out
+}
+
+/// Word numbers that start a new paragraph: after a long pause, or after a sentence once there is
+/// enough to read.
+pub fn paragraphs(words: [Word]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..words.len {
+        if i == 0 { out.push(0); continue }
+        let since = i - out[out.len() - 1]
+        let gap = words[i].s - words[i - 1].e
+        if (gap > 1.2 && since > 3) || (ends_sentence(words[i - 1].t) && since >= 14) || since >= 60 { out.push(i) }
+    }
+    out
+}
+
+pub fn ends_sentence(t: str) -> bool { t.ends_with(".") || t.ends_with("?") || t.ends_with("!") }
+
+/// Word numbers where `find` starts, matching across words.
+pub fn found(p: Plan, words: [Word], find: str) -> Vec<u64> {
+    let want = [bare(w) for w in find.split(" ") if !bare(w).is_empty()]
+    let out: Vec<u64> = []
+    if want.is_empty() { return out }
+    let have = [bare(p.text_of(words, i)) for i in 0..words.len]
+    for i in 0..have.len() {
+        if i + want.len() > have.len() { break }
+        let ok = true
+        for k in 0..want.len() {
+            let last = k + 1 == want.len()
+            if !(if last { have[i + k].starts_with(want[k]) } else { have[i + k] == want[k] }) { ok = false; break }
+        }
+        if ok { out.push(i) }
+    }
+    out
+}
+
+/// The words of `words` whose middle is inside `s`, as first and last number.
+pub fn words_in(words: [Word], s: Span) -> Option<(u64, u64)> {
+    let first: Option<u64> = .None
+    let last: u64 = 0
+    for i in 0..words.len {
+        let m = (words[i].s + words[i].e) / 2.0
+        if m >= s.a && m < s.b { if first is .None { first = .Some(i) }; last = i }
+    }
+    if first is .Some(f) { .Some((f, last)) } else { .None }
+}
+
+pub fn joined(words: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..words.len { if i > 0 { out.push_str(" ") }; out.push_str(words[i]) }
+    out.to_str() ?? ""
+}

@@ -1,0 +1,21 @@
+/// Speech to text, through the `be-transcribe` helper that sits beside the program.
+namespace bloodeditor
+
+@derive(std.Json)
+priv struct Heard { words: Vec<Word> = [], error: Option<str> = .None }
+
+pub fn start_listening(path: str) -> Job needs { Native, std.sys.Process } fails { std.sys.IoError } {
+    let dir = program_dir()
+    let cmd = std.sys.command("$dir/be-transcribe")
+    cmd.args.push(path.clone())
+    start_job(cmd, "")?
+}
+
+@derive(Eq, Show)
+pub struct NotHeard { why: str }
+
+pub fn words_from(out: str) -> Vec<Word> fails { NotHeard } {
+    let h = try { std.json.decode<Heard>(out)? } catch { _ => fail NotHeard { why: "The speech helper stopped early." } }
+    if h.error is .Some(why) { fail NotHeard { why: why.clone() } }
+    h.words
+}

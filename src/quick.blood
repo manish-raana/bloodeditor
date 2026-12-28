@@ -1,0 +1,115 @@
+/// Plain requests that have only one meaning, done at once without asking Claude. Every word has to
+/// be understood; anything else goes to Claude.
+namespace bloodeditor
+
+@derive(Eq, Show)
+pub enum Quick { Ops { ops: Vec<Op> }, Undo, Redo, Compare, Export }
+
+priv fn tokens(ask: str) -> Vec<str> {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(lower(ask)) {
+        if b == 37u8 { out.push_str(" percent") } else if (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 46u8 || b == 58u8 || b == 45u8 { out.push_byte(b) } else { out.push_str(" ") }
+    }
+    let t = out.to_str() ?? ""
+    let words: Vec<str> = []
+    for w in t.split(" ") {
+        let x = w.trim().clone()
+        while x.ends_with(".") { x = x[0..x.len() - 1].clone() }
+        if !x.is_empty() { words.push(x) }
+    }
+    words
+}
+
+priv fn number(t: str) -> Option<f64> {
+    if t.is_empty() || !(t.byte(0) >= 48u8 && t.byte(0) <= 57u8) { return .None }
+    let s = if t.ends_with(".") { t[0..t.len() - 1].clone() } else { t.clone() }
+    .Some(try { std.json.decode<f64>(s)? } catch { _ => return .None })
+}
+
+pub fn quick(ask: str, picked: bool) -> Option<Quick> {
+    let ts = tokens(ask)
+    if ts.is_empty() { return .None }
+    let all = joined(ts)
+    match all {
+        "undo" | "undo that" | "undo this" | "undo it" => return .Some(.Undo)
+        "redo" | "redo that" | "redo it" => return .Some(.Redo)
+        "compare" | "compare with original" | "compare with the original" | "show the original" | "show original" => return .Some(.Compare)
+        "export" | "export it" | "export the video" | "export this" => return .Some(.Export)
+        "remove silence" | "remove silences" | "remove the silence" | "remove the silences" | "remove pauses" | "remove the pauses" | "cut silences" | "cut the silences" | "cut silence" | "cut the pauses" | "cut pauses" | "remove all silences" | "remove all pauses" =>
+            return .Some(.Ops { ops: [Op { op: "silence", level: .Some("balanced") }] })
+        "keep silences" | "bring the silences back" | "put the silences back" | "keep the pauses" => return .Some(.Ops { ops: [Op { op: "silence", level: .Some("off") }] })
+        "remove filler words" | "remove the filler words" | "remove fillers" | "cut filler words" | "remove all filler words" => return .Some(.Ops { ops: [Op { op: "remove_fillers" }] })
+        "remove repeats" | "remove repeated phrases" | "remove the repeats" => return .Some(.Ops { ops: [Op { op: "remove_repeats" }] })
+        "add captions" | "generate captions" | "show captions" | "show the captions" | "add subtitles" | "captions on" => return .Some(.Ops { ops: [Op { op: "caption_style", show: .Some(true) }] })
+        "hide captions" | "hide the captions" | "remove captions" | "remove the captions" | "captions off" | "no captions" => return .Some(.Ops { ops: [Op { op: "caption_style", show: .Some(false) }] })
+        "remove noise" | "remove the noise" | "remove background noise" | "remove the background noise" | "clean up the noise" | "reduce noise" | "reduce the noise" | "reduce background noise" | "reduce the background noise" => return .Some(.Ops { ops: [Op { op: "noise" }] })
+        "remove rumble" | "remove the rumble" | "cut the rumble" | "cut low rumble" => return .Some(.Ops { ops: [Op { op: "rumble" }] })
+        "make the volume even" | "even out the volume" | "even out the loudness" | "even out the sound" | "level the volume" | "normalize the audio" | "normalize the volume" | "normalize audio" => return .Some(.Ops { ops: [Op { op: "loudness" }] })
+        "clean up the audio" | "clean the audio" | "clean up the sound" | "clean the sound" | "clean up audio" => return .Some(.Ops { ops: [Op { op: "noise" }, Op { op: "rumble" }, Op { op: "loudness" }] })
+        "remove the sound effects" | "remove sound effects" | "turn off the sound effects" | "turn off sound effects" | "no sound effects" | "mute the sound effects" | "sound effects off" | "turn off the motion sounds" | "mute the motion sounds" => return .Some(.Ops { ops: [Op { op: "motion_sound", on: .Some(false) }] })
+        "turn on the sound effects" | "turn on sound effects" | "sound effects on" | "turn on the motion sounds" => return .Some(.Ops { ops: [Op { op: "motion_sound", on: .Some(true) }] })
+        "apply this style to all captions" | "apply this style to all" | "use this style for all captions" | "apply this to all captions" => return if picked { .Some(.Ops { ops: [Op { op: "match_captions" }] }) } else { .None }
+        _ => {}
+    }
+    caption_request(ts, picked)
+}
+
+/// "make all captions white and 15 percent bigger", "move the captions slightly lower".
+priv fn caption_request(ts: [str], picked: bool) -> Option<Quick> {
+    let o = Op { op: "caption_style" }
+    let about = false
+    let every = false
+    let this = false
+    let how: i64 = 0
+    let grow: i64 = 0
+    let down: i64 = 0
+    let side: i64 = 0
+    let amount: Option<f64> = .None
+    let colour: Option<str> = .None
+    let i: u64 = 0
+    while i < ts.len {
+        let t = ts[i]
+        i += 1
+        match t {
+            "captions" | "caption" | "subtitles" | "subtitle" => { about = true; continue }
+            "text" => { if picked { about = true; continue }; return .None }
+            "this" | "it" | "that" => { if picked { about = true; this = true }; continue }
+            "all" | "every" => { every = true; continue }
+            "make" | "the" | "set" | "change" | "turn" | "move" | "please" | "to" | "be" | "and" | "by" | "color" | "colour" | "size" | "my" | "in" | "of" => { continue }
+            "slightly" => { how = -1; continue }
+            "a" => { if i < ts.len { if ts[i] == "bit" || ts[i] == "little" { how = -1; i += 1; continue }; if ts[i] == "lot" { how = 1; i += 1; continue } }; continue }
+            "much" | "way" | "far" => { how = 1; continue }
+            "bigger" | "larger" | "increase" => { grow = 1; continue }
+            "smaller" | "decrease" | "reduce" => { grow = -1; continue }
+            "lower" | "down" => { down = 1; continue }
+            "higher" | "up" => { down = -1; continue }
+            "left" => { side = -1; continue }
+            "right" => { side = 1; continue }
+            "uppercase" | "caps" => { o.uppercase = .Some(true); continue }
+            _ => {}
+        }
+        if number(t) is .Some(n) {
+            if i < ts.len { if ts[i] == "percent" { amount = .Some(n / 100.0); i += 1; continue } }
+            return .None
+        }
+        if colour_named(t) is .Some(h) { colour = .Some(h); continue }
+        return .None
+    }
+    if !about { return .None }
+    if this && !every { o.scope = .Some("selected") }
+    if grow != 0 && (down != 0 || side != 0) && amount is .Some(_) { return .None }
+    if grow != 0 {
+        if amount is .Some(n) { o.size_scale = .Some(if grow > 0 { 1.0 + n } else { std.num.max(1.0 - n, 0.2) }) }
+        else { let w = if grow > 0 { "bigger" } else { "smaller" }; o.size_step = .Some(if how < 0 { "slightly_$w" } else if how > 0 { "much_$w" } else { w.clone() }) }
+    }
+    if down != 0 || side != 0 {
+        if down != 0 && side != 0 { return .None }
+        if amount is .Some(_) { return .None }
+        let w = if down > 0 { "lower" } else if down < 0 { "higher" } else if side < 0 { "left" } else { "right" }
+        o.move_step = .Some(if how < 0 { "slightly_$w" } else if how > 0 && down != 0 { "much_$w" } else { w.clone() })
+    }
+    // "All white" means every word, the lit one too.
+    if colour is .Some(h) { o.color = .Some(h.clone()); if every { o.highlight = .Some(h.clone()) } }
+    if grow == 0 && down == 0 && side == 0 && colour is .None && o.uppercase is .None { return .None }
+    .Some(.Ops { ops: [o] })
+}

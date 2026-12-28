@@ -1,0 +1,132 @@
+/// Every video that has been opened: what the home screen, the sidebar and the tabs list.
+namespace bloodeditor
+
+@derive(Eq, Show)
+pub struct Item {
+    path: str
+    title: str
+    /// The clip's length and the shown version's, in seconds.
+    duration: f64
+    length: f64
+    versions: u64
+    /// When it was last open, in seconds since 1970.
+    edited: u64
+    /// The image slot with its picture, or 0 when there is none left.
+    slot: u32 = 0u32
+}
+
+/// Image slots for library pictures; the ones before are the video, filmstrip, waveform and attached clip.
+pub const FIRST_THUMB: u32 = 5u32
+pub const LAST_THUMB: u32 = 55u32
+/// Pictures of the caption looks, up to slot 63, the last there is.
+pub const FIRST_SAMPLE: u32 = 56u32
+
+pub fn item_of(s: Session, slot: u32) -> Item {
+    Item { path: s.path.clone(), title: stem(s.path), duration: s.duration, length: if s.length > 0.0 { s.length } else { s.duration }, versions: s.versions.len(), edited: s.edited, slot }
+}
+
+/// A picture slot no item uses.
+pub fn free_slot(items: [Item]) -> u32 {
+    for n in FIRST_THUMB..=LAST_THUMB {
+        let used = false
+        for it in items { if it.slot == n { used = true } }
+        if !used { return n }
+    }
+    0u32
+}
+
+/// The saved videos, the last opened first. Ones whose clip has gone are left out.
+pub fn saved_items() -> Vec<Item> needs { std.sys.Env, std.sys.Fs } {
+    let dir = "${data_dir()}/projects"
+    let files = try { std.sys.Fs.list(dir)? } catch { _ => return [] }
+    let found: Vec<Item> = []
+    for f in files {
+        if !f.name.ends_with(".json") { continue }
+        let text = try { std.sys.Fs.read_text("$dir/${f.name}")? } catch { _ => continue }
+        let s = try { std.json.decode<Session>(text)? } catch { _ => continue }
+        if s.hidden || s.versions.is_empty() { continue }
+        let here = try { std.sys.Fs.exists(s.path)? } catch { _ => false }
+        if here { found.push(item_of(s, 0u32)) }
+    }
+    let out: Vec<Item> = []
+    while !found.is_empty() {
+        let best: u64 = 0
+        for i in 1..found.len() { if found[i].edited > found[best].edited { best = i } }
+        let it = found[best].clone()
+        found = [found[i].clone() for i in 0..found.len() if i != best]
+        it.slot = free_slot(out)
+        out.push(it)
+    }
+    out
+}
+
+/// Whether a video called `title` is what someone typing `find` is after.
+pub fn matches(title: str, find: str) -> bool { find.trim().is_empty() || lower(title).contains(lower(find.trim())) }
+
+/// "Just now", "5 min ago", "3 h ago", "2 days ago".
+pub fn ago(now: u64, then: u64) -> str {
+    if then == 0 { return "Earlier" }
+    let s = if now > then { now - then } else { 0 }
+    if s < 60 { return "Just now" }
+    if s < 3600 { return "${s / 60} min ago" }
+    if s < 86400 { return "${s / 3600} h ago" }
+    let d = s / 86400
+    if d == 1 { "Yesterday" } else { "$d days ago" }
+}
+
+/// `m:ss`, rounded.
+pub fn short_clock(t: f64) -> str {
+    let n = (std.num.max(t, 0.0) + 0.5).to_u64()
+    let s = n % 60
+    "${n / 60}:${if s < 10 { "0" } else { "" }}$s"
+}
+
+/// How the window was left: which parts are open and how big they are.
+@derive(std.Json, Eq, Show)
+pub struct Space {
+    library: bool = false
+    panel: bool = true
+    tab: str = "assistant"
+    panel_w: f64 = 344.0
+    timeline_h: f64 = 248.0
+    guides: bool = false
+    /// Half-size preview, for slower Macs and big clips.
+    half: bool = false
+    snap: bool = true
+    win_w: f64 = 1360.0
+    win_h: f64 = 880.0
+}
+
+/// Which assistant does the editing, how long it may think, the last export's settings, and the
+/// workspace.
+@derive(std.Json, Eq, Show)
+pub struct Settings {
+    /// A name Claude Code knows, `codex`, or empty for the one Claude Code uses by default.
+    model: str = ""
+    effort: str = "low"
+    space: Space = Space {}
+    output: Output = Output {}
+}
+
+pub fn model_label(m: str) -> str { match m { "opus" => "Opus", "sonnet" => "Sonnet", "haiku" => "Haiku", "codex" => "Codex", _ => "Claude" } }
+pub fn effort_label(e: str) -> str { if e == "high" { "Careful" } else if e == "medium" { "Balanced" } else { "Quick" } }
+
+pub fn saved_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text("${data_dir()}/settings.json")? } catch { _ => return Settings {} }
+    try { std.json.decode<Settings>(text)? } catch { _ => Settings {} }
+}
+
+pub fn Settings.save(s: Settings) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = data_dir()
+    std.sys.Fs.make_dir_all(dir)?
+    let text = std.json.encode(s)
+    std.sys.Fs.write_atomic("$dir/settings.json", std.bytes.of_str(text))?
+}
+
+/// Takes `path` off the lists. Its versions stay on disk and come back if the clip is opened again.
+pub fn hide_item(path: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let text = try { std.sys.Fs.read_text(file_for(path))? } catch { _ => return }
+    let s = try { std.json.decode<Session>(text)? } catch { _ => return }
+    s.hidden = true
+    s.save()?
+}

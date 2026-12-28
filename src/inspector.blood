@@ -1,0 +1,292 @@
+/// The properties of what is selected: a caption, title, zoom, cut, clip or song. With nothing
+/// selected, the settings of the whole video.
+namespace bloodeditor
+
+fn properties(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let in_w = w - 32.0
+    v.col("properties", ui.Box { gap: 0.0, pad: ui.Insets { left: 1.0, top: PANEL_TABS_H }, ..ui.Box.fixed(w + 1.0, h) }) { mut v =>
+        v.scroll("scroll", ui.Box { gap: 0.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 14.0, bottom: 28.0 }, ..ui.Box.fixed(w, h - PANEL_TABS_H) }) { mut v =>
+            match a.pick {
+                .Caption { word: _ } | .Words { from: _, to: _ } => caption_part(a, in_w, mut v)
+                .Title { a: _ } => title_part(a, in_w, mut v)
+                .Zoom { a: _ } => zoom_part(a, in_w, mut v)
+                .Song => { heading(mut v, "music", "Music"); song_part(a, in_w, mut v) }
+                .Cut { a: from, b } => cut_part(a, from, b, in_w, mut v)
+                .Clips { spans } => clip_part(a, spans, in_w, mut v)
+                .None => {
+                    choices(mut v, "part", in_w, [("Captions", a.part == 0), ("Video", a.part == 1), ("Sound", a.part == 2)], true, { i => .Part { i } })
+                    drop_by(mut v, "g", 14.0)
+                    match a.part { 1 => video_part(a, in_w, mut v), 2 => sound_part(a, in_w, mut v), _ => caption_part(a, in_w, mut v) }
+                }
+            }
+        }
+    }
+}
+
+priv fn heading(mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, ui.Box { h: .Fixed { pt: 26.0 }, align: .Center }) { mut v => bold(mut v, "text", text, 13.0, INK) }
+}
+priv fn section(mut v: ui.View<Msg>, key: str, text: str) {
+    drop_by(mut v, "$key-g", 12.0)
+    rule_across(mut v, "$key-rule")
+    drop_by(mut v, "$key-g2", 6.0)
+    heading(mut v, key, text)
+}
+priv fn named(mut v: ui.View<Msg>, key: str, label: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0 }) { mut v =>
+        small(mut v, "label", label, 12.0, DIM)
+        push(mut v, "push")
+        body(mut v)
+    }
+}
+
+/// A row that opens a list of choices under itself.
+priv fn picker(a: App, mut v: ui.View<Msg>, key: str, label: str, now: str, menu: Menu, w: f32) {
+    named(mut v, key, label) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(HOVER)), radius: 6.0, ..ui.Style.plain() })
+        v.row("now", ui.Box { style: st, gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, right: 9.0 }, ..ui.Box.fixed(w * 0.56, 28.0) }) { mut v =>
+            small(mut v, "text", now, 12.0, INK)
+            push(mut v, "push")
+            symbol(mut v, "more", if a.menu == menu { "chevron.up" } else { "chevron.down" }, 8.0, DIM)
+        }
+        v.on_click(.Open { menu })
+    }
+    if a.menu != menu { return }
+    v.col("$key-list", ui.Box { w: .Fixed { pt: w }, gap: 0.0, style: rounded(mut v, RAISED, 7.0), pad: ui.Insets.all(4.0) }) { mut v => menu_rows(a, mut v) }
+}
+
+const SWATCHES: [str; 10] = ["#FFFFFF", "#FFD84D", "#5CE1A5", "#7DB7FF", "#FF7EB6", "#FF9F45", "#FF5A1F", "#FF3B4E", "#B48CFF", "#000000"]
+
+priv fn swatches(mut v: ui.View<Msg>, key: str, label: str, now: str, ink_: Ink, w: f32) {
+    v.col(key, ui.Box { gap: 0.0, h: .Fixed { pt: 48.0 } }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
+            small(mut v, "label", label, 12.0, DIM)
+            push(mut v, "push")
+            small(mut v, "now", colour_label(now), 12.0, INK)
+        }
+        v.row("row", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center, gap: (w - 22.0 * 10.0) / 9.0 }) { mut v =>
+            for i in 0..SWATCHES.len {
+                let hex = SWATCHES[i]
+                let on = upper(now) == hex
+                let ring = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: if on { 2.0 } else { 0.0 }, border: .Some(rgb(PICKED)), radius: 11.0, ..ui.Style.plain() })
+                v.stack_at("s", i, ui.Box { style: ring, ..ui.Box.fixed(22.0, 22.0) }) { mut v =>
+                    v.row("mid", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(22.0, 22.0) }) { mut v => v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(hex_of(hex))), radius: 8.0, border_w: 1.0, border: .Some(tint(0xFFFFFFu32, 0.18)), ..ui.Style.plain() }), ..ui.Box.fixed(16.0, 16.0) }) }
+                    v.decorative()
+                    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()), font: ui.Font { size_pt: 1.0 }, radius: 11.0, pad: ui.Insets.xy(0.0, 0.0), ..ui.Style.plain() })
+                    v.button_box("hit", "$label ${colour_label(hex)}", .Fixed { pt: 22.0 }, .Fixed { pt: 22.0 }, clear, .Edit { c: .Color { ink: ink_, hex: hex.clone() }, live: false })
+                    if on { v.describe(ui.SELECTED, "") }
+                }
+            }
+        }
+    }
+}
+priv fn hex_of(h: str) -> u32 {
+    let n: u32 = 0u32
+    for i in 1..h.len() { let b = h.byte(i); n = n * 16u32 + (if b >= 97u8 { b - 87u8 } else if b >= 65u8 { b - 55u8 } else { b - 48u8 }).to_u32() }
+    n
+}
+
+/// The look of captions or of one title.
+priv fn caption_part(a: App, w: f32, mut v: ui.View<Msg>) {
+    let s = a.styled()
+    if a.pick is .Caption { word: _ } {
+        choices(mut v, "scope", w, [("All captions", !a.only), ("This caption", a.only)], a.can_edit(), { i => .Only { on: i == 1 } })
+        drop_by(mut v, "g0", 8.0)
+        v.row("do", ui.Box { h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center }) { mut v =>
+            button_h(mut v, "text", "Edit text", .Quiet, a.can_edit(), 26.0, .Type)
+            button_h(mut v, "hide", "Hide this caption", .Quiet, a.can_edit(), 26.0, .Delete)
+        }
+    } else { toggle(mut v, "show", "Show captions", a.plan.style.show, w, .Captions) }
+    drop_by(mut v, "g1", 6.0)
+    heading(mut v, "looks", "Style")
+    let each = std.f32.floor((w - 16.0) / 3.0)
+    let list = presets()
+    let at: u64 = 0
+    while at < list.len() {
+        v.row_at("presets", at, ui.Box { gap: 8.0, pad: ui.Insets { bottom: 8.0 } }) { mut v => for i in at..std.num.min(at + 3, list.len()) { preset(a, list[i], i, each, s, mut v) } }
+        at += 3
+    }
+    style_part(a, s, w, mut v)
+}
+
+priv fn preset(a: App, p: Preset, i: u64, w: f32, now: CaptionStyle, mut v: ui.View<Msg>) {
+    let on = CaptionStyle { show: now.show, upper: now.upper, ..p.style.clone() } == now
+    let h = std.f32.round(w * 0.5)
+    v.col_at("preset", i, ui.Box { w: .Fixed { pt: w }, gap: 3.0, align: .Center }) { mut v =>
+        v.stack("sample", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0x2A2C33u32)), hover_bg: .Some(rgb(0x363944u32)), radius: 6.0, clip_children: true, border_w: if on { 2.0 } else { 0.0 }, border: .Some(rgb(PICKED)), ..ui.Style.plain() }), ..ui.Box.fixed(w, h) }) { mut v =>
+            if ui.ExternalSlot.new(FIRST_SAMPLE + i.to_u32()) is .Some(slot) { v.image("image", ui.Size { w, h }, ui.ImageId.external(slot)) }
+        }
+        small(mut v, "name", p.name, 11.0, if on { INK } else { DIM })
+    }
+    v.on_click(.Edit { c: .Preset { name: p.name.clone() }, live: false })
+}
+
+priv fn style_part(a: App, s: CaptionStyle, w: f32, mut v: ui.View<Msg>) {
+    let title = a.pick is .Title { a: _ }
+    section(mut v, "type", "Text")
+    picker(a, mut v, "font", "Font", font_label(s.font), .Font, w)
+    slider(a, mut v, .Size, w)
+    slider(a, mut v, .Weight, w)
+    slider(a, mut v, .Spacing, w)
+    slider(a, mut v, .Leading, w)
+    named(mut v, "align", "Alignment") { mut v => choices(mut v, "pick", w * 0.56, [("Left", s.align == "left"), ("Center", s.align == "center"), ("Right", s.align == "right")], a.can_edit(), { i => .Edit { c: .Align { name: match i { 0 => "left", 1 => "center", _ => "right" } }, live: false } }) }
+    toggle(mut v, "upper", "Capitals", s.upper, w, .Edit { c: .Upper { on: !s.upper }, live: false })
+    section(mut v, "colour", "Color")
+    swatches(mut v, "ink", "Text", s.color, .Text, w)
+    if !title { swatches(mut v, "lit", "Spoken word", s.highlight, .Highlight, w) }
+    slider(a, mut v, .Outline, w)
+    slider(a, mut v, .Shadow, w)
+    slider(a, mut v, .Back, w)
+    if s.back > 0.0 { swatches(mut v, "back", "Background", s.back_color, .Back, w) }
+    section(mut v, "place", "Position")
+    slider(a, mut v, .X, w)
+    slider(a, mut v, .Y, w)
+    if title { return }
+    section(mut v, "lines", "Lines and animation")
+    slider(a, mut v, .PerLine, w)
+    slider(a, mut v, .Lines, w)
+    picker(a, mut v, "anim", "Animation", anim_label(s.anim), .Anim, w)
+}
+
+priv fn title_part(a: App, w: f32, mut v: ui.View<Msg>) {
+    let kind = a.kind_now()
+    heading(mut v, "title", kind_label(kind))
+    v.row("do", ui.Box { h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center }) { mut v =>
+        button_h(mut v, "text", "Edit text", .Quiet, a.can_edit(), 26.0, .Type)
+        button_h(mut v, "off", "Remove", .Quiet, a.can_edit(), 26.0, .Delete)
+    }
+    drop_by(mut v, "g", 4.0)
+    picker(a, mut v, "kind", "Type", kind_label(kind), .Kind, w)
+    if kind.is_empty() { style_part(a, a.styled(), w, mut v) } else { piece_part(a, kind, a.styled(), w, mut v) }
+}
+
+/// What can be changed about a motion piece; the rest belongs to its style.
+priv fn piece_part(a: App, kind: str, s: CaptionStyle, w: f32, mut v: ui.View<Msg>) {
+    v.text_box("hint", match kind {
+        "behind" => "One or two short lines. The person in the picture stands in front of it.", "count" => "Write the number, then \" / \" and what it counts."
+        "list" => "Write the heading and items with \" / \" between them.", _ => "Write the name and up to two lines with \" / \" between them."
+    }, .Fill, .Hug, ink(mut v, 12.0, FAINT))
+    section(mut v, "type", "Text")
+    picker(a, mut v, "font", "Font", font_label(s.font), .Font, w)
+    slider(a, mut v, .Size, w)
+    slider(a, mut v, .Weight, w)
+    toggle(mut v, "upper", "Capitals", s.upper, w, .Edit { c: .Upper { on: !s.upper }, live: false })
+    section(mut v, "colour", "Color")
+    swatches(mut v, "lit", if kind == "end" { "Card" } else { "Bar" }, s.highlight, .Highlight, w)
+    swatches(mut v, "ink", if kind == "end" { "Text on a dark card" } else { "Text" }, s.color, .Text, w)
+    if kind == "list" || kind == "end" { swatches(mut v, "back", if kind == "end" { "Text on a bright card" } else { "Background" }, s.back_color, .Back, w) } else { slider(a, mut v, .Shadow, w) }
+    section(mut v, "place", "Position")
+    slider(a, mut v, .X, w)
+    slider(a, mut v, .Y, w)
+    section(mut v, "sound", "Sound")
+    let heard = !a.plan.sounds_off && !a.plan.titles.any({ t => a.pick == Pick.Title { a: t.a } && t.quiet })
+    toggle(mut v, "heard", "Play this piece's sound", heard, w, .Edit { c: .Heard { on: !heard }, live: false })
+}
+
+priv fn zoom_part(a: App, w: f32, mut v: ui.View<Msg>) {
+    heading(mut v, "zoom", "Zoom")
+    slider(a, mut v, .ZoomScale, w)
+    slider(a, mut v, .ZoomX, w)
+    slider(a, mut v, .ZoomY, w)
+    v.text_box("hint", "Drag the zoom on the timeline to change when it happens.", .Fill, .Hug, ink(mut v, 12.0, FAINT))
+    drop_by(mut v, "g", 10.0)
+    button_h(mut v, "off", "Remove zoom", .Quiet, a.can_edit(), 26.0, .Delete)
+}
+
+priv fn cut_part(a: App, from: f64, b: f64, w: f32, mut v: ui.View<Msg>) {
+    heading(mut v, "cut", "Cut")
+    let said = if a.session.words is .Some(ws) { if words_in(ws, Span { a: from, b }) is .Some((i, j)) { joined([ws[k].t.clone() for k in i..=j]) } else { "" } } else { "" }
+    v.text_box("text", "${tenths(b - from)} was cut here${if said.is_empty() { "." } else { ": “$said”" }}", .Fill, .Hug, ink(mut v, 13.0, DIM))
+    drop_by(mut v, "g", 10.0)
+    v.row("do", ui.Box { h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+        button_h(mut v, "back", "Restore", .Quiet, a.can_edit(), 26.0, .Restore)
+        push(mut v, "push")
+        tool_of(mut v, "prev", "chevron.left", "Previous cut", 26.0, 10.0, false, true, .NextCut { on: false })
+        tool_of(mut v, "next", "chevron.right", "Next cut", 26.0, 10.0, false, true, .NextCut { on: true })
+    }
+    section(mut v, "silence", "Silence")
+    silence_part(a, w, mut v)
+}
+
+priv fn clip_part(a: App, spans: [Span], w: f32, mut v: ui.View<Msg>) {
+    heading(mut v, "clip", if spans.len == 1 { "Clip" } else { "${spans.len} clips" })
+    let t: f64 = 0.0
+    for s in spans { t += s.b - s.a }
+    named(mut v, "len", "Length") { mut v => v.text("t", tenths(t), digits(mut v, 12.0, INK)) }
+    if spans.len == 1 { named(mut v, "from", "In the original") { mut v => v.text("t", "${clock(spans[0].a)} – ${clock(spans[0].b)}", digits(mut v, 12.0, INK)) } }
+    drop_by(mut v, "g", 8.0)
+    v.row("do", ui.Box { h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+        button_h(mut v, "split", "Split", .Quiet, a.can_edit(), 26.0, .Split)
+        button_h(mut v, "zoom", "Zoom in", .Quiet, a.can_edit() && spans.len == 1, 26.0, .AddZoom)
+        button_h(mut v, "cut", "Cut", .Quiet, a.can_edit(), 26.0, .Delete)
+    }
+}
+
+priv fn silence_part(a: App, w: f32, mut v: ui.View<Msg>) {
+    let now = silence_name(a.plan)
+    choices(mut v, "level", w, [("Off", now == "off"), ("Gentle", now == "gentle"), ("Balanced", now == "balanced"), ("Tight", now == "aggressive")], a.can_edit(), { i => .Edit { c: .Silence { level: match i { 0 => "off", 1 => "gentle", 2 => "balanced", _ => "aggressive" } }, live: false } })
+    drop_by(mut v, "g", 8.0)
+    if a.plan.max_pause > 0.0 {
+        slider(a, mut v, .Pause, w)
+        slider(a, mut v, .Before, w)
+        slider(a, mut v, .After, w)
+        slider(a, mut v, .Threshold, w)
+    } else { v.text_box("hint", "Pauses are kept. Choose how tightly to cut them; words are never cut into.", .Fill, .Hug, ink(mut v, 12.0, FAINT)) }
+}
+
+priv fn video_part(a: App, w: f32, mut v: ui.View<Msg>) {
+    heading(mut v, "shape", "Shape")
+    let p = a.plan
+    choices(mut v, "aspect", w, [("Original", p.aspect.is_empty()), ("9:16", p.aspect == "9:16"), ("16:9", p.aspect == "16:9"), ("1:1", p.aspect == "1:1"), ("4:5", p.aspect == "4:5")], a.can_edit(), { i => .Edit { c: .Aspect { name: match i { 1 => "9:16", 2 => "16:9", 3 => "1:1", 4 => "4:5", _ => "" } }, live: false } })
+    drop_by(mut v, "g", 6.0)
+    if !p.aspect.is_empty() {
+        toggle(mut v, "whole", "Show the whole picture", p.fit, w, .Edit { c: .Whole { on: !p.fit }, live: false })
+        if !p.fit { slider(a, mut v, .FrameX, w); slider(a, mut v, .FrameY, w) }
+    }
+    section(mut v, "silence", "Silence")
+    silence_part(a, w, mut v)
+}
+
+priv fn sound_part(a: App, w: f32, mut v: ui.View<Msg>) {
+    heading(mut v, "voice", "Original sound")
+    toggle(mut v, "on", "Play the sound", !a.plan.muted, w, .Mute)
+    slider(a, mut v, .Volume, w)
+    section(mut v, "clean-up", "Clean up")
+    let p = a.plan
+    toggle(mut v, "clean", "Remove noise", p.voice_only, w, .Edit { c: .VoiceOnly { on: !p.voice_only }, live: false })
+    if p.voice_only {
+        slider(a, mut v, .Noise, w)
+        v.text_box("clean-hint", "Lower it if the voice sounds thin. 100% keeps only the voice.", .Fill, .Hug, ink(mut v, 11.5, FAINT))
+        drop_by(mut v, "clean-g", 6.0)
+    }
+    toggle(mut v, "rumble", "Cut low rumble", p.no_rumble, w, .Edit { c: .Rumble { on: !p.no_rumble }, live: false })
+    toggle(mut v, "even", "Even out loudness", p.even, w, .Edit { c: .Even { on: !p.even }, live: false })
+    if p.even {
+        drop_by(mut v, "even-g", 4.0)
+        choices(mut v, "loud", w, [("Social", p.loud_at == -14.0), ("Podcast", p.loud_at == -16.0), ("Audiobook", p.loud_at == -19.0), ("Broadcast", p.loud_at == -23.0)], a.can_edit(), { i => .Edit { c: .LoudAt { name: match i { 0 => "social", 1 => "podcast", 2 => "audiobook", _ => "broadcast" } }, live: false } })
+        drop_by(mut v, "even-g2", 5.0)
+        v.text_box("even-hint", "Speech is brought to ${lufs(p.loud_at)}, quiet parts up and loud parts down.", .Fill, .Hug, ink(mut v, 11.5, FAINT))
+    }
+    if a.plan.titles.any({ t => is_piece(t) }) {
+        section(mut v, "motion", "Motion sounds")
+        toggle(mut v, "sounds", "Play the sounds", !a.plan.sounds_off, w, .Edit { c: .Sounds { on: a.plan.sounds_off }, live: false })
+        slider(a, mut v, .SoundsVolume, w)
+    }
+    section(mut v, "music", "Music")
+    song_part(a, w, mut v)
+}
+
+priv fn song_part(a: App, w: f32, mut v: ui.View<Msg>) {
+    let .Some(m) = a.plan.music else {
+        v.row("add-row", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center }) { mut v => button_h(mut v, "add", "Choose a song", .Quiet, a.can_edit(), 26.0, .PickSong) }
+        return
+    }
+    v.row("song", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }) { mut v => fitted(mut v, "name", stem(m.path), w, 12.5, REGULAR, INK) }
+    toggle(mut v, "song-on", "Play the music", !m.muted, w, .MuteSong)
+    slider(a, mut v, .SongVolume, w)
+    drop_by(mut v, "song-g", 6.0)
+    v.row("song-do", ui.Box { h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+        button_h(mut v, "swap", "Change", .Quiet, a.can_edit(), 26.0, .PickSong)
+        button_h(mut v, "off", "Remove", .Quiet, a.can_edit(), 26.0, if a.pick == .Song { .Delete } else { .DropSong })
+    }
+}

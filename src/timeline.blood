@@ -1,0 +1,271 @@
+/// The timeline: its tools, track names, and every track in the part of the video that is in view.
+namespace bloodeditor
+
+fn timeline(a: App, mut v: ui.View<Msg>) {
+    let w = a.win_w
+    let h = a.timeline_h()
+    v.stack("timeline", ui.Box { style: filled(mut v, WORK), ..ui.Box.fixed(w, h) }) { mut v =>
+        v.col("rows", ui.Box { gap: 0.0, ..ui.Box.fixed(w, h) }) { mut v =>
+            rule_across(mut v, "edge")
+            timeline_tools(a, w, mut v)
+            v.row("area", ui.Box { gap: 0.0, align: .Start, w: .Fill, h: .Fill }) { mut v =>
+                names(a, mut v)
+                lanes(a, mut v)
+            }
+        }
+        v.rect("grow", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(tint(PICKED, 0.5)), ..ui.Style.plain() }), ..ui.Box.fixed(w, 4.0) })
+        v.on_drag { ev => .Some(.HeightDrag { phase: drag_phase(ev), dy: ev.y - ev.start_y }) }
+    }
+}
+
+fn drag_phase(ev: ui.DragEvent) -> Phase { match ev.kind { .Start => .Down { clicks: 1u32 }, .Move => .Move, .End => .Up, .Cancel => .Cancel } }
+
+priv fn timeline_tools(a: App, w: f32, mut v: ui.View<Msg>) {
+    let ok = a.can_edit()
+    v.row("tools", ui.Box { gap: 2.0, align: .Center, pad: ui.Insets { left: 10.0, right: 12.0 }, ..ui.Box.fixed(w, TOOLS_H - 1.0) }) { mut v =>
+        tool(mut v, "split", "scissors", "Split at the playhead (⌘B)", false, ok, .Split)
+        tool(mut v, "delete", "trash", "Delete the selection (⌫)", false, ok && a.pick != .None && !(a.pick is .Cut { a: _, b: _ }), .Delete)
+        gap_line(mut v, "l0")
+        tool(mut v, "zoom", "plus.magnifyingglass", "Add a zoom", false, ok, .AddZoom)
+        tool(mut v, "title", "textformat", "Add a title or motion piece", false, ok, .AddTitle)
+        tool(mut v, "music", "music.note", "Add music", false, ok, .PickSong)
+        gap_line(mut v, "l1")
+        tool(mut v, "snap", "arrow.right.and.line.vertical.and.arrow.left", if a.settings.space.snap { "Snapping is on" } else { "Snapping is off" }, a.settings.space.snap, true, .Snap)
+        if !a.gaps.is_empty() {
+            gap_line(mut v, "l2")
+            tool_of(mut v, "cut-back", "chevron.left", "Previous cut", 24.0, 10.0, false, true, .NextCut { on: false })
+            small(mut v, "cuts", if a.gaps.len() == 1 { "1 cut" } else { "${a.gaps.len()} cuts" }, 12.0, DIM)
+            tool_of(mut v, "cut-next", "chevron.right", "Next cut", 24.0, 10.0, false, true, .NextCut { on: true })
+            if a.pick is .Cut { a: from, b } { over_by(mut v, "g", 4.0); chip(mut v, "restore", "Restore ${tenths(b - from)}", ok, .Restore) }
+        }
+        push(mut v, "push")
+        if a.pick is .Clips { spans } {
+            let t: f64 = 0.0
+            for s in spans { t += s.b - s.a }
+            small(mut v, "picked", if spans.len() == 1 { "Clip, ${tenths(t)}" } else { "${spans.len()} clips, ${tenths(t)}" }, 12.0, DIM)
+            over_by(mut v, "g2", 8.0)
+        }
+        tool(mut v, "out", "minus", "Zoom out (⌘−)", false, !a.is_fit(), .Zoom { by: 1.0 / 1.4 })
+        zoom_bar(a, mut v)
+        tool(mut v, "in", "plus", "Zoom in (⌘+)", false, a.pps() < a.most_pps() * 0.999, .Zoom { by: 1.4 })
+        button_h(mut v, "fit", "Fit", .Bare, !a.is_fit(), 26.0, .Fit)
+    }
+}
+
+priv fn gap_line(mut v: ui.View<Msg>, key: str) {
+    v.row(key, ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(11.0, 16.0) }) { mut v => v.rect("line", ui.Box { style: filled(mut v, LINE), ..ui.Box.fixed(1.0, 16.0) }) }
+}
+
+/// How far the timeline is zoomed in, on a scale where each step looks the same.
+priv fn zoom_bar(a: App, mut v: ui.View<Msg>) {
+    let (lo, hi) = (std.f64.ln(a.fit_pps()), std.f64.ln(a.most_pps()))
+    let share = if hi > lo { ((std.f64.ln(a.pps()) - lo) / (hi - lo)).to_f32() } else { 0.0 }
+    let now = a.pps()
+    v.stack("zoom-bar", ui.Box.fixed(90.0, 24.0)) { mut v =>
+        v.col("track", ui.Box { justify: .Center, ..ui.Box.fixed(90.0, 24.0) }) { mut v => v.rect("line", ui.Box { style: rounded(mut v, PRESS, 1.5), ..ui.Box.fixed(90.0, 3.0) }) }
+        v.decorative()
+        v.row("knob-row", ui.Box { align: .Center, gap: 0.0, ..ui.Box.fixed(90.0, 24.0) }) { mut v => over_by(mut v, "over", 78.0 * std.num.clamp(share, 0.0, 1.0)); v.rect("knob", ui.Box { style: rounded(mut v, 0xC9C9D0u32, 6.0), ..ui.Box.fixed(12.0, 12.0) }) }
+        v.decorative()
+        v.rect("hit", ui.Box { style: filled_clear(mut v), ..ui.Box.fixed(90.0, 24.0) })
+        v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(.Zoom { by: std.f64.exp(lo + (hi - lo) * std.num.clamp(((ev.x - ev.rect.x - 6.0) / 78.0).to_f64(), 0.0, 1.0)) / now }) } }
+    }
+}
+fn filled_clear(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { bg: .Some(ui.Color.clear()), ..ui.Style.plain() }) }
+
+// MARK: Track names
+
+priv fn names(a: App, mut v: ui.View<Msg>) {
+    let tr = a.tracks()
+    v.stack("names", ui.Box.fixed(NAMES_W, tr.h)) { mut v =>
+        let ok = a.can_edit()
+        let p = a.plan
+        name_row(mut v, 0, "Captions", tr.text, .Some((if p.style.show { "eye" } else { "eye.slash" }, if p.style.show { "Hide captions" } else { "Show captions" }, Msg.Captions)), ok)
+        name_row(mut v, 1, "Effects", tr.fx, if p.zooms.is_empty() && p.titles.is_empty() { .None } else { .Some((if p.zooms_off { "eye.slash" } else { "eye" }, if p.zooms_off { "Show titles and zooms" } else { "Hide titles and zooms" }, Msg.Effects)) }, ok)
+        name_row(mut v, 2, "Video", tr.video, .None, ok)
+        name_row(mut v, 3, "Audio", tr.audio, .Some((if p.muted { "speaker.slash" } else { "speaker.wave.2" }, if p.muted { "Turn the sound on" } else { "Mute the sound" }, Msg.Mute)), ok)
+        let quiet = if p.music is .Some(m) { m.muted } else { false }
+        name_row(mut v, 4, "Music", tr.music, if p.music is .Some(_) { .Some((if quiet { "speaker.slash" } else { "speaker.wave.2" }, if quiet { "Turn the music on" } else { "Mute the music" }, Msg.MuteSong)) } else { .Some(("plus", "Add music", Msg.PickSong)) }, ok)
+    }
+}
+
+priv fn name_row(mut v: ui.View<Msg>, i: u64, label: str, r: Track, move act: Option<(str, str, Msg)>, ok: bool) {
+    v.col_at("name", i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: r.y } }) { mut v =>
+        v.row("row", ui.Box { align: .Center, gap: 0.0, pad: ui.Insets { left: 14.0, right: 6.0 }, ..ui.Box.fixed(NAMES_W, r.h) }) { mut v =>
+            small(mut v, "label", label, 11.5, DIM)
+            push(mut v, "push")
+            if move act is .Some((icon, tip, msg)) { tool_of(mut v, "act", icon, tip, 20.0, 10.5, false, ok, move msg) }
+        }
+    }
+}
+
+// MARK: Tracks
+
+priv fn lanes(a: App, mut v: ui.View<Msg>) {
+    let tr = a.tracks()
+    let w = a.lane_w()
+    v.stack("lanes", ui.Box { style: v.style(ui.Style { clip_children: true, ..ui.Style.plain() }), ..ui.Box.fixed(w, tr.h) }) { mut v =>
+        ruler(a, w, mut v)
+        // An empty track is a faint bed, so rows are easy to follow.
+        let bed = v.style(ui.Style { bg: .Some(tint(BACK, 0.55)), radius: 4.0, ..ui.Style.plain() })
+        let i: u64 = 0
+        for r in [tr.text, tr.fx, tr.video, tr.audio, tr.music] { box_at(mut v, "bed", i, 0.0, r.y, w, r.h, bed); i += 1 }
+        caption_lane(a, tr.text, w, mut v)
+        effects_lane(a, w, mut v)
+        clip_lanes(a, tr, w, mut v)
+        song_lane(a, tr.music, w, mut v)
+        for i in 0..a.marks.len() { let x = a.x_of(a.marks[i].out); if x >= 0.0 && x <= w { box_at(mut v, "mark", i, x - 1.0, 0.0, 2.0, tr.h, filled(mut v, GOLD)) } }
+        if a.snap_at is .Some(t) { box_at(mut v, "snap", 0, a.x_of(t) - 0.5, 0.0, 1.0, tr.h, filled(mut v, PICKED)) }
+        let x = a.x_of(a.time)
+        if x >= -6.0 && x <= w + 6.0 {
+            box_at(mut v, "head", 0, std.num.clamp(x - 0.75, 0.0, w - 1.5), 8.0, 1.5, tr.h - 8.0, filled(mut v, INK))
+            box_at(mut v, "knob", 0, std.num.clamp(x - 5.0, 0.0, w - 10.0), 4.0, 10.0, 12.0, rounded(mut v, INK, 3.0))
+        }
+        v.rect("touch", ui.Box { style: filled_clear(mut v), ..ui.Box.fixed(w, tr.h) })
+        v.on_input { move ev => match ev.kind {
+            .Down { button, clicks } => if button == .Left { .Send(.Lane { phase: .Down { clicks }, x: ev.x, y: ev.y, add: ev.mods.shift || ev.mods.cmd }) } else { .Pass }
+            .Move => .Send(.Lane { phase: .Move, x: ev.x, y: ev.y, add: false })
+            .Up { button: _ } => .Send(.Lane { phase: .Up, x: ev.x, y: ev.y, add: false })
+            .Cancel => .Send(.Lane { phase: .Cancel, x: ev.x, y: ev.y, add: false })
+            .Leave => .Send(.Lane { phase: .Leave, x: ev.x, y: ev.y, add: false })
+            .Wheel { dx, dy, precise: _ } => .Send(.LaneWheel { dx, dy, x: ev.x, zoom: ev.mods.cmd })
+            _ => .Pass
+        } }
+        if a.grab == .None { tip(a, w, tr, mut v) }
+        if !a.is_fit() { scroll_bar(a, w, tr.h, mut v) }
+    }
+}
+
+priv fn ruler(a: App, w: f32, mut v: ui.View<Msg>) {
+    let step = ruler_step(a.pps())
+    let first = std.f64.floor(a.from() / step).to_u64()
+    let tick = filled(mut v, 0x46464Cu32)
+    for k in 0..60u64 {
+        let n = first + k
+        let t = n.to_f64() * step
+        if t > a.length + 0.001 { break }
+        let x = a.x_of(t)
+        if x > w { break }
+        if x >= 0.0 { box_at(mut v, "tick", n % 128, x, 14.0, 1.0, 6.0, tick) }
+        // Smaller ticks between the numbers.
+        for m in 1..5u64 { let y = a.x_of(t + step * m.to_f64() / 5.0); if y >= 0.0 && y < w && t + step * m.to_f64() / 5.0 < a.length { box_at(mut v, "part", (n * 5 + m) % 640, y, 17.0, 1.0, 3.0, tick) } }
+        if x >= -2.0 && x < w - 40.0 { v.col_at("time", n % 128, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.num.max(x + 7.0, 0.0), top: 1.0 } }) { mut v => v.text("t", if step < 1.0 { clock(t) } else { short_clock(t) }, digits(mut v, 10.0, FAINT)) } }
+    }
+}
+
+/// A labelled block on a track.
+priv fn block(mut v: ui.View<Msg>, key: str, i: u64, x: f32, r: Track, wide: f32, lane: f32, text: str, fill: ui.Color, words: u32, on: bool) {
+    let x0 = std.num.max(x, 0.0)
+    let w = std.num.min(x + wide, lane + 8.0) - x0
+    if w < 1.0 { return }
+    v.col_at(key, i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x0, top: r.y } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(fill), radius: 4.0, clip_children: true, border_w: if on { 1.5 } else { 0.0 }, border: .Some(rgb(PICKED)), ..ui.Style.plain() })
+        v.row("chip", ui.Box { style: st, align: .Center, pad: ui.Insets { left: if w > 26.0 { 6.0 } else { 0.0 } }, ..ui.Box.fixed(w, r.h) }) { mut v =>
+            if w > 26.0 && r.h > 12.0 { fitted(mut v, "text", text, w - 10.0, 11.0, REGULAR, words) }
+        }
+    }
+    v.decorative()
+}
+
+priv fn caption_lane(a: App, r: Track, w: f32, mut v: ui.View<Msg>) {
+    let drawn: u64 = 0
+    for i in 0..a.lines.len() {
+        let l = a.lines[i]
+        let x = a.x_of(l.a)
+        let wide = ((l.b - l.a) * a.pps()).to_f32()
+        if x + wide < 0.0 { continue }
+        if x > w || drawn > 220 { break }
+        drawn += 1
+        let on = if a.pick is .Caption { word } { word >= l.word && word <= l.last } else { false }
+        let now = a.time >= l.a && a.time < l.b
+        block(mut v, "line", i, x, r, wide - 1.5, w, l.text, tint(GOLD, if now { 0.40 } else { 0.20 }), if now { 0xFBEBC8u32 } else { 0xD9C08Eu32 }, on)
+    }
+    if a.lines.is_empty() && a.stage == .Ready {
+        let why = if a.listening { "Listening for words" } else if !a.plan.style.show { "Captions are hidden" } else { "No speech found" }
+        v.row("no-lines", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 8.0, top: r.y + 4.0 } }) { mut v => small(mut v, "text", why, 11.0, FAINT) }
+    }
+}
+
+priv fn effects_lane(a: App, w: f32, mut v: ui.View<Msg>) {
+    let p = a.plan
+    let (top, low) = a.fx_rows()
+    let faint: f32 = if p.zooms_off { 0.10 } else { 0.24 }
+    for i in 0..p.titles.len() {
+        let (x0, x1) = (a.x_of(to_out(a.segs, p.titles[i].a)), a.x_of(to_out(a.segs, p.titles[i].b)))
+        if x1 > 0.0 && x0 < w { block(mut v, "title", i, x0, top, x1 - x0 - 1.0, w, on_one_line(p.titles[i].text), tint(0xB79CF0u32, faint), 0xD3C4F5u32, a.pick == .Title { a: p.titles[i].a }) }
+    }
+    for i in 0..p.zooms.len() {
+        let z = p.zooms[i]
+        let (x0, x1) = (a.x_of(to_out(a.segs, z.a)), a.x_of(to_out(a.segs, z.b)))
+        if x1 > 0.0 && x0 < w && x1 - x0 > 1.0 { block(mut v, "zoom", i, x0, low, x1 - x0 - 1.0, w, "Zoom ${percent(z.scale)}", tint(0x7FC4B8u32, faint), 0xA9DDD3u32, a.pick == .Zoom { a: z.a }) }
+    }
+}
+
+priv fn clip_lanes(a: App, tr: Tracks, w: f32, mut v: ui.View<Msg>) {
+    if a.stripped {
+        if ui.ExternalSlot.new(STRIP_SLOT) is .Some(slot) { v.col("strip", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: tr.video.y } }) { mut v => v.image("image", ui.Size { w, h: tr.video.h }, ui.ImageId.external(slot)) } ; v.decorative() }
+        if ui.ExternalSlot.new(WAVE_SLOT) is .Some(slot) { v.col("wave", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: tr.audio.y } }) { mut v => v.image("image", ui.Size { w, h: tr.audio.h }, ui.ImageId.external(slot)) } ; v.decorative() }
+    }
+    let join = filled(mut v, WORK)
+    let drawn: u64 = 0
+    for i in 0..a.pieces.len() {
+        let c = a.pieces[i]
+        let (x0, x1) = (a.x_of(c.at), a.x_of(c.at + c.b - c.a))
+        if x1 < 0.0 { continue }
+        if x0 > w || drawn > 240 { break }
+        drawn += 1
+        if i > 0 && x0 >= 0.0 { box_at(mut v, "join", i, x0 - 0.75, tr.video.y, 1.5, tr.video.h, join); box_at(mut v, "join-a", i, x0 - 0.75, tr.audio.y, 1.5, tr.audio.h, join) }
+        if a.is_picked(c) {
+            let st = v.style(ui.Style { bg: .Some(tint(PICKED, 0.12)), border_w: 2.0, border: .Some(rgb(PICKED)), radius: 4.0, ..ui.Style.plain() })
+            box_at(mut v, "picked", i, x0, tr.video.y, x1 - x0, tr.video.h, st)
+            box_at(mut v, "picked-a", i, x0, tr.audio.y, x1 - x0, tr.audio.h, st)
+            if x1 - x0 > 20.0 && !a.playing { let grip = rounded(mut v, PICKED, 2.0); box_at(mut v, "grip-l", i, x0, tr.video.y, 5.0, tr.video.h, grip); box_at(mut v, "grip-r", i, x1 - 5.0, tr.video.y, 5.0, tr.video.h, grip) }
+        }
+    }
+    // Where something was cut out: a small flag that can be picked and brought back.
+    let flags: u64 = 0
+    let last: f32 = -20.0
+    for i in 0..a.gaps.len() {
+        let x = a.x_of(a.gaps[i].at)
+        if x < -4.0 || x > w + 4.0 { continue }
+        let on = if a.pick is .Cut { a: from, b } { a.gaps[i].a < b && a.gaps[i].b > from } else { false }
+        if x - last < 5.0 && !on { continue }
+        if flags > 200 { break }
+        flags += 1
+        last = x
+        box_at(mut v, "flag", i, std.num.clamp(x - 4.0, 0.0, w - 8.0), tr.video.y - 1.0, 8.0, if on { FLAG_H + 2.0 } else { 7.0 }, rounded(mut v, if on { PICKED } else { RED }, 2.0))
+        if on { box_at(mut v, "flag-line", i, std.num.clamp(x - 1.0, 0.0, w - 2.0), tr.video.y, 2.0, tr.audio.y + tr.audio.h - tr.video.y, filled(mut v, PICKED)) }
+    }
+}
+
+priv fn song_lane(a: App, r: Track, w: f32, mut v: ui.View<Msg>) {
+    let .Some(m) = a.plan.music else { return }
+    let x = a.x_of(0.0)
+    block(mut v, "song", 0, x, r, a.x_of(a.length) - x, w, "${stem(m.path)} · ${percent(m.volume)}", tint(BLUE, if m.muted { 0.10 } else { 0.24 }), 0xB9CBEAu32, a.pick == .Song)
+}
+
+priv fn scroll_bar(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let share = (w.to_f64() / a.pps() / a.length).to_f32()
+    let wide = std.num.max(w * share, 30.0)
+    let x = (w - wide) * (a.from() / std.num.max(a.length - w.to_f64() / a.pps(), 0.01)).to_f32()
+    box_at(mut v, "bar", 0, x, h - 4.0, wide, 3.0, rounded(mut v, 0x55555Cu32, 1.5))
+}
+
+priv fn from_to(t0: f64, t1: f64) -> str { "${clock(t0)} – ${clock(t1)}   ${tenths(t1 - t0)}" }
+
+/// What the pointer is over: where it starts and ends and how long it is.
+priv fn tip(a: App, w: f32, tr: Tracks, mut v: ui.View<Msg>) {
+    let (y, text): (f32, str) = match a.over {
+        .Caption { i } => if i < a.lines.len() { (tr.text.y, from_to(a.lines[i].a, a.lines[i].b)) } else { return }
+        .Clip { i } | .Edge { i, left: _ } => if i < a.pieces.len() { let c = a.pieces[i]; (tr.video.y, from_to(c.at, c.at + c.b - c.a)) } else { return }
+        .Cut { i } => if i < a.gaps.len() { (tr.video.y, "${tenths(a.gaps[i].b - a.gaps[i].a)} cut here. Click to select it") } else { return }
+        .Title { i } | .TitleEdge { i, left: _ } => if i < a.plan.titles.len() { (tr.fx.y, from_to(to_out(a.segs, a.plan.titles[i].a), to_out(a.segs, a.plan.titles[i].b))) } else { return }
+        .Zoom { i } | .ZoomEdge { i, left: _ } => if i < a.plan.zooms.len() { (tr.fx.y, from_to(to_out(a.segs, a.plan.zooms[i].a), to_out(a.segs, a.plan.zooms[i].b))) } else { return }
+        _ => return
+    }
+    let wide = v.measure_text(text, type_of(11.0, 6u8)) + 16.0
+    v.col("tip", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.num.clamp(a.over_x - wide / 2.0, 0.0, std.num.max(w - wide, 0.0)), top: std.num.max(y - 25.0, 0.0) } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(rgb(PRESS)), radius: 5.0, ..ui.Style.plain() })
+        v.row("bubble", ui.Box { style: st, align: .Center, justify: .Center, ..ui.Box.fixed(wide, 22.0) }) { mut v => v.text("text", text, digits(mut v, 11.0, INK)) }
+    }
+    v.decorative()
+}

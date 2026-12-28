@@ -1,0 +1,22 @@
+/// How the speech is cleaned up. The work itself is in `native/tone.m`; this is what can be chosen.
+namespace bloodeditor
+
+/// How strongly noise is taken out unless told otherwise: all of it can make a voice sound thin.
+pub const USUAL_NOISE: f64 = 0.8
+
+/// What each loudness is for, in LUFS.
+pub fn loud_for(name: str) -> Option<f64> {
+    match name { "social" => .Some(-14.0), "podcast" => .Some(-16.0), "audiobook" => .Some(-19.0), "broadcast" => .Some(-23.0), _ => .None }
+}
+pub fn loud_name(at: f64) -> str {
+    if at == -14.0 { "Social" } else if at == -16.0 { "Podcast" } else if at == -19.0 { "Audiobook" } else if at == -23.0 { "Broadcast" } else { "${lufs(at)}" }
+}
+pub fn lufs(at: f64) -> str { "-${(0.5 - at).to_u64()} LUFS" }
+
+/// Turns noise removal on or off. The strength is kept for the next time.
+pub fn Plan.clean(mut p: Plan, on: bool) {
+    if p.noise is .None { p.noise = .Some(if p.voice_only { 1.0 } else { USUAL_NOISE }) }
+    p.voice_only = on
+}
+
+pub fn loud_text(p: Plan) -> str { if !p.even { "As recorded" } else if loud_name(p.loud_at) == lufs(p.loud_at) { lufs(p.loud_at) } else { "${loud_name(p.loud_at)}, ${lufs(p.loud_at)}" } }

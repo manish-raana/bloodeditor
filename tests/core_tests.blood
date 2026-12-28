@@ -1,0 +1,153 @@
+namespace bloodeditor
+
+fn talk() -> Vec<Word> {
+    [
+        Word { s: 0.5, e: 0.9, t: "Hello" }, Word { s: 0.9, e: 1.5, t: "there." },
+        Word { s: 3.0, e: 3.4, t: "Um," }, Word { s: 3.4, e: 3.8, t: "this" }, Word { s: 3.8, e: 4.4, t: "works." },
+    ]
+}
+/// Loud where a word is spoken, quiet elsewhere, for a 6 second clip.
+fn loud(words: [Word]) -> Vec<f32> {
+    let env = Vec.filled<f32>(300, -70.0)
+    for w in words { for i in (w.s / HOP).to_u64()..(w.e / HOP).to_u64() { env[i] = -20.0 } }
+    env
+}
+fn near(a: f64, b: f64) -> bool { a - b < 0.03 && b - a < 0.03 }
+
+fn source() -> Source { Source { words: talk(), env: loud(talk()), dur: 6.0, timed: true } }
+
+test "an untouched plan plays the whole clip" {
+    let w = talk()
+    let s = segments(Plan {}, w, loud(w), 6.0)
+    assert s == [Seg { a: 0.0, b: 6.0 }]
+}
+
+test "long silences go and a little room stays" {
+    let w = talk()
+    let s = segments(Plan { max_pause: 0.35 }, w, loud(w), 6.0)
+    assert s.len() == 2
+    assert near(s[0].a, 0.42) && near(s[0].b, 1.62)
+    assert near(s[1].a, 2.92) && near(s[1].b, 4.52)
+}
+
+test "steady sound has no silence to cut" {
+    assert silences(Plan { max_pause: 0.35 }, [], Vec.filled<f32>(300, -20.0), 6.0).is_empty()
+    assert silences(Plan { max_pause: 0.35 }, [], [], 6.0).is_empty()
+}
+
+test "a removed word is cut and leaves the captions" {
+    let w = talk()
+    let p = Plan { max_pause: 0.35 }
+    p.remove_words(2, 2)
+    let s = segments(p, w, loud(w), 6.0)
+    assert near(total(s), 1.2 + 1.12)
+    for c in cues(p, w, s) { assert !c.words.contains("Um,") }
+}
+
+test "source and finished times agree" {
+    let w = talk()
+    let s = segments(Plan { max_pause: 0.35 }, w, loud(w), 6.0)
+    for t in [0.6f64, 1.4, 3.1, 4.3] { assert near(to_source(s, to_out(s, t)), t) }
+    assert near(to_out(s, 2.0), 1.2)
+}
+
+test "captions never overlap and light one word at a time" {
+    let w = talk()
+    let s = segments(Plan { max_pause: 0.35 }, w, loud(w), 6.0)
+    let cs = cues(Plan {}, w, s)
+    assert cs.len() == 5
+    assert cs[0].words == ["Hello", "there."] && cs[1].active == 1
+    for i in 1..cs.len() { assert cs[i].a >= cs[i - 1].b - 0.0001 }
+    assert cues(Plan { style: CaptionStyle { show: false } }, w, s).is_empty()
+}
+
+test "zooms split the video without changing its length" {
+    let w = talk()
+    let p = Plan {}
+    apply(mut p, Op { op: "zoom", from: .Some(3), to: .Some(4), scale: .Some(1.4) }, source())?
+    apply(mut p, Op { op: "zoom", start: .Some(4.0), end: .Some(5.0), scale: .Some(2.0) }, source())?
+    let s = segments(p, w, loud(w), 6.0)
+    assert near(total(s), 6.0)
+    assert [x.scale for x in s] == [1.0, 1.4, 2.0, 1.0]
+}
+
+test "bad changes are refused and good ones still land" {
+    let w = talk()
+    let ops = [
+        Op { op: "remove_words", from: .Some(4), to: .Some(99) },
+        Op { op: "caption_style", color: .Some("red") },
+        Op { op: "launch_rocket" },
+        Op { op: "caption_text", from: .Some(1), text: .Some("friends.") },
+        Op { op: "silence", seconds: .Some(0.01) },
+    ]
+    let (p, bad) = applied(Plan {}, ops, source())
+    assert bad.len() == 3
+    assert p.text_of(w, 1) == "friends."
+    assert p.max_pause == 0.15
+    assert p.style == CaptionStyle {}
+}
+
+test "a kept stretch survives silence cutting" {
+    let w = talk()
+    let (p, bad) = applied(Plan { max_pause: 0.35 }, [Op { op: "restore", start: .Some(1.5), end: .Some(3.0) }], source())
+    assert bad.is_empty()
+    assert segments(p, w, loud(w), 6.0).len() == 1
+}
+
+test "plans and answers survive JSON" {
+    let p = Plan { max_pause: 0.4, zooms: [Zoom { a: 1.0, b: 2.0, scale: 1.3, x: 0.5, y: 0.4 }] }
+    p.remove_words(1, 2)
+    assert std.json.decode<Plan>(std.json.encode(p))? == p
+    let a = std.json.decode<Answer>(r#"{"reply":"Done","ops":[{"op":"remove_words","from":1,"to":2}]}"#)?
+    assert a.ops[0].from == .Some(1) && a.ops[0].text is .None
+}
+
+test "any plan gives pieces in order, inside the clip" (seed: u64, mut random: std.Tape) {
+    let w = talk()
+    let p = Plan { max_pause: random.pick(3).to_f64() * 0.3 }
+    for _ in 0..random.pick(5) {
+        let a = random.pick(60).to_f64() / 10.0
+        let b = a + 0.1 + random.pick(20).to_f64() / 10.0
+        match random.pick(4) {
+            0 => p.cuts.push(Span { a, b })
+            1 => p.holds.push(Span { a, b })
+            2 => p.remove_words(random.pick(5), 4)
+            _ => { let _ = try apply(mut p, Op { op: "zoom", start: .Some(a), end: .Some(b), scale: .Some(1.5) }, source()) }
+        }
+    }
+    let at: f64 = 0.0
+    for s in segments(p, w, loud(w), 6.0) {
+        assert s.a >= at - 0.0001 && s.b > s.a && s.b <= 6.0001
+        at = s.b
+    }
+}
+
+test "the message to Claude is one line of valid JSON" {
+    let line = message_line("say \"hi\"\nnow", [[1u8, 2u8, 3u8]])
+    assert line.ends_with("\n") && line.split("\n").len() == 2
+    let parts = std.json.Value.parse(line)?.get("message")?.get("content")?
+    assert parts.len() == 2
+    assert parts.at(0)?.get("text")?.as_str() == .Some("say \"hi\"\nnow")
+    assert parts.at(1)?.get("source")?.get("data")?.as_str() == .Some("AQID")
+}
+
+test "Claude's answer is read, and its errors are passed on" {
+    let good = "{\"type\":\"system\"}\n{\"type\":\"result\",\"is_error\":false,\"result\":\"x\",\"structured_output\":{\"reply\":\"Done\",\"ops\":[]}}\n"
+    assert answer_from(good, "")? == Answer { reply: "Done" }
+    let bad = try answer_from("{\"type\":\"result\",\"is_error\":true,\"result\":\"Not logged in\"}\n", "")
+    assert bad == .Err(NoAnswer { why: "Claude Code said: Not logged in" })
+    let boom = try answer_from("", "boom")
+    assert boom == .Err(NoAnswer { why: "Claude Code said: boom" })
+}
+
+test "a session comes back for the same clip only" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty } {
+        let s = Session.new("/a/clip.mp4", 6.0, 1080.0, 1920.0)
+        let _ = s.add(Plan { max_pause: 0.4 }, "Silences cut")
+        s.words = .Some(talk())
+        s.save()?
+        assert Session.reopen("/a/clip.mp4", 6.0) == .Some(s)
+        assert Session.reopen("/a/clip.mp4", 9.0) is .None
+        assert Session.reopen("/a/other.mp4", 6.0) is .None
+    }
+}

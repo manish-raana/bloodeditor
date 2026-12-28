@@ -1,0 +1,435 @@
+namespace bloodeditor
+
+priv fn fresh() -> App { let a = App {}; step(mut a, .Sized { w: 1280.0, h: 840.0 }); a }
+priv fn ready() -> App {
+    let a = fresh()
+    step(mut a, .OpenClip { path: "/a/clip.mp4" })
+    step(mut a, .Opened { session: Session.new("/a/clip.mp4", 6.0, 1080.0, 1920.0), env: loud(talk()), fps: 30.0 })
+    step(mut a, .Heard { words: talk() })
+    a.todo = []
+    a
+}
+priv fn tell_it(mut a: App, text: str) { a.field.set(text); step(mut a, .Send) }
+priv fn last(a: App) -> Note { a.session.chat[a.session.chat.len() - 1].clone() }
+/// Presses, moves and lets go on the timeline.
+priv fn drag(mut a: App, x0: f32, y0: f32, x1: f32, y1: f32) {
+    step(mut a, .Lane { phase: .Down { clicks: 1u32 }, x: x0, y: y0, add: false })
+    step(mut a, .Lane { phase: .Move, x: x1, y: y1, add: false })
+    step(mut a, .Lane { phase: .Up, x: x1, y: y1, add: false })
+}
+/// Closer than anything that can be seen.
+priv fn close(a: f64, b: f64) -> bool { a - b < 0.0005 && b - a < 0.0005 }
+priv fn mid(r: Track) -> f32 { r.y + r.h / 2.0 }
+priv fn touch_at(mut a: App, phase: Phase, x: f64, y: f64) { step(mut a, .Touch { phase, x, y, w: 270.0, h: 480.0, free: false }) }
+
+test "opening a clip listens to it once" {
+    let a = fresh()
+    step(mut a, .OpenClip { path: "/a/clip.mp4" })
+    assert a.todo.any({ d => d == Do.Import { path: "/a/clip.mp4" } }) && a.stage == .Opening
+    step(mut a, .Opened { session: Session.new("/a/clip.mp4", 6.0, 10.0, 10.0), env: loud(talk()), fps: 25.0 })
+    assert a.listening && a.todo.any({ d => d is .Listen }) && !a.can_edit() && a.fps == 25.0
+    step(mut a, .Heard { words: talk() })
+    assert a.can_edit() && a.session.heard().len() == 5 && !a.lines.is_empty() && !a.page_lines.is_empty()
+    let again = fresh()
+    step(mut again, .Opened { session: a.session.clone(), env: loud(talk()), fps: 25.0 })
+    assert !again.listening
+}
+
+test "a file that won't open leaves the last clip in place" {
+    let a = ready()
+    step(mut a, .OpenClip { path: "/a/notes.txt" })
+    step(mut a, .Trouble { why: "That file has no video I can open." })
+    assert a.stage == .Ready && a.session.path == "/a/clip.mp4" && a.trouble is .Some(_)
+}
+
+test "removing pauses makes version 2, says what changed, and undo and redo walk back and forth" {
+    let a = ready()
+    a.time = 3.6
+    tell_it(mut a, "remove pauses")
+    assert a.session.versions.len() == 2 && a.length < 5.0 && a.asking is .None
+    let n = last(a)
+    let .Some(c) = n.card else { assert false; return }
+    assert n.version == .Some(1) && c.cuts && c.rows.any({ r => r.name == "Duration" })
+    // Still on the same words.
+    assert near(to_source(a.segs, a.time), 3.6)
+    step(mut a, .Undo)
+    assert near(a.length, 6.0) && a.session.current == 0
+    step(mut a, .Redo)
+    assert a.session.current == 1 && a.length < 5.0
+}
+
+test "comparing shows the other version without changing anything, and an edit goes back" {
+    let a = ready()
+    tell_it(mut a, "remove pauses")
+    let short = a.length
+    step(mut a, .Peek { version: .Some(0) })
+    assert near(a.length, 6.0) && a.session.current == 1
+    step(mut a, .Peek { version: .None })
+    assert near(a.length, short)
+    step(mut a, .Peek { version: .Some(0) })
+    step(mut a, .Edit { c: .Upper { on: true }, live: false })
+    assert a.compare is .None && near(a.length, short) && a.plan.style.upper
+}
+
+test "a slider shows its value live and makes one version when let go" {
+    let a = ready()
+    let steps: [f64; 3] = [0.05, 0.06, 0.07]
+    for v in steps { step(mut a, .Edit { c: .Set { prop: .Size, v }, live: true }); assert close(a.plan.style.size, v) }
+    assert a.session.versions.len() == 1
+    step(mut a, .Settle)
+    assert a.session.versions.len() == 2 && close(a.session.plan().style.size, 0.07)
+    // Nothing else moved.
+    assert CaptionStyle { size: a.session.versions[0].plan.style.size, ..a.session.plan().style.clone() } == a.session.versions[0].plan.style
+}
+
+test "one caption can look different, and what changes all captions changes it too" {
+    let a = ready()
+    a.pick = .Caption { word: a.lines[0].word }
+    step(mut a, .Only { on: true })
+    step(mut a, .Edit { c: .Color { ink: .Text, hex: "#FF3B4E" }, live: false })
+    let l = a.lines[0].clone()
+    assert a.plan.look_of(l.word, l.last).color == "#FF3B4E" && a.plan.style.color != "#FF3B4E"
+    a.pick = .None
+    step(mut a, .Edit { c: .Set { prop: .Y, v: 0.5 }, live: false })
+    assert near(a.plan.look_of(l.word, l.last).y, 0.5) && a.plan.look_of(l.word, l.last).color == "#FF3B4E"
+}
+
+test "this means what is selected" {
+    let a = ready()
+    a.pick = .Caption { word: a.lines[0].word }
+    let was = a.plan.style.size
+    let (f, l) = (a.lines[0].word, a.lines[0].last)
+    tell_it(mut a, "make this bigger")
+    assert close(a.plan.look_of(f, l).size, was * 1.2) && close(a.plan.style.size, was)
+    a.pick = .Words { from: 2, to: 2 }
+    tell_it(mut a, "remove this")
+    assert !is_heard(a.segs, talk()[2]) && last(a).card is .Some(_)
+    a.pick = .None
+    tell_it(mut a, "remove this")
+    assert a.asking is .Some(_)
+}
+
+test "dragging a clip's edge cuts it, and dragging it back brings the video back" {
+    let a = ready()
+    a.settings.space.snap = false
+    let y = mid(a.tracks().video)
+    let x = a.x_of(6.0) - 2.0
+    drag(mut a, x, y, x - (a.pps() * 1.0).to_f32(), y)
+    assert near(a.length, 5.0) && a.session.versions.len() == 2
+    let end = a.x_of(a.length) - 2.0
+    drag(mut a, end, y, end + (a.pps() * 0.5).to_f32(), y)
+    assert near(a.length, 5.5)
+}
+
+test "splitting, picking a clip and deleting it closes the gap, and restore brings it back" {
+    let a = ready()
+    step(mut a, .Seek { t: 2.0 })
+    step(mut a, .Split)
+    assert a.pieces.len() == 2 && near(a.length, 6.0)
+    let y = mid(a.tracks().video)
+    drag(mut a, a.x_of(1.0), y, a.x_of(1.0), y)
+    assert a.pick is .Clips { spans: _ }
+    step(mut a, .Delete)
+    assert near(a.length, 4.0) && a.gaps.len() == 1
+    step(mut a, .NextCut { on: true })
+    assert a.pick is .Cut { a: _, b: _ }
+    step(mut a, .Restore)
+    assert near(a.length, 6.0)
+}
+
+test "zooms and titles move on the timeline and never past its ends" {
+    let a = ready()
+    step(mut a, .Seek { t: 1.0 })
+    step(mut a, .AddTitle)
+    assert a.typing && a.plan.titles.len() == 1
+    a.typed.set("Hello you")
+    step(mut a, .Typed)
+    assert a.plan.titles[0].text == "Hello you"
+    let y = mid(a.tracks().fx)
+    drag(mut a, a.x_of(1.5), y, a.x_of(1.5) + 5000.0, y)
+    assert a.plan.titles[0].b <= 6.0 && near(a.plan.titles[0].b - a.plan.titles[0].a, 2.5)
+    step(mut a, .Delete)
+    assert a.plan.titles.is_empty()
+}
+
+test "dragging the caption over the preview moves it by as much, and only that" {
+    let a = ready()
+    step(mut a, .Seek { t: a.lines[0].a + 0.05 })
+    let s = a.plan.style.clone()
+    a.caption_box = .Some(Area { x: 0.2, y: s.y - 0.05, w: 0.6, h: 0.1 })
+    touch_at(mut a, .Down { clicks: 1u32 }, 0.5, s.y)
+    assert a.pick is .Caption { word: _ }
+    touch_at(mut a, .Move, 0.5, s.y - 0.13)
+    assert a.live is .Some(_) && a.session.versions.len() == 1
+    touch_at(mut a, .Up, 0.5, s.y - 0.13)
+    assert a.session.versions.len() == 2
+    assert close(a.plan.style.y, s.y - 0.13) && close(a.plan.style.x, s.x)
+    assert CaptionStyle { x: s.x, y: s.y, ..a.plan.style.clone() } == s
+}
+
+test "a double click on a caption edits its words, and nothing is cut" {
+    let a = ready()
+    step(mut a, .Seek { t: a.lines[0].a + 0.05 })
+    a.caption_box = .Some(Area { x: 0.2, y: 0.69, w: 0.6, h: 0.1 })
+    touch_at(mut a, .Down { clicks: 2u32 }, 0.5, 0.74)
+    touch_at(mut a, .Up, 0.5, 0.74)
+    assert a.typing && a.typed.value == "Hello there."
+    a.typed.set("Hi there.")
+    step(mut a, .Typed)
+    assert !a.typing
+    assert a.plan.text_of(talk(), 0) == "Hi"
+    assert a.plan.text_of(talk(), 1) == "there."
+    assert near(a.length, 6.0) && a.lines[0].word == 0 && a.lines[0].last == 1
+    // Taking the caption off the picture blanks all of its words, not just the first.
+    a.pick = .Caption { word: 1 }
+    step(mut a, .Delete)
+    assert a.plan.text_of(talk(), 0).is_empty() && a.plan.text_of(talk(), 1).is_empty() && near(a.length, 6.0)
+}
+
+test "retyping a caption without its full stop leaves the next caption alone" {
+    let w: Vec<Word> = [Word { s: 0.0, e: 0.4, t: "It's" }, Word { s: 0.4, e: 0.9, t: "Friday." }, Word { s: 1.0, e: 1.3, t: "You" }, Word { s: 1.3, e: 1.6, t: "just" }, Word { s: 1.6, e: 2.0, t: "left." }]
+    let segs = segments(Plan {}, w, [], 3.0)
+    let p = Plan {}
+    retext(mut p, w, [0, 1], "today")
+    let after = lines_of(cues(p, w, segs))
+    assert after.len() == 2 && after[0].text.trim() == "today" && after[1].word == 2 && after[1].last == 4
+}
+
+test "retyping a caption keeps the time of every word that stayed" {
+    let w = talk()
+    let p = Plan {}
+    retext(mut p, w, [0, 1, 2, 3, 4], "Hello um, this really works.")
+    assert p.text_of(w, 0) == "Hello" && p.text_of(w, 4) == "works." && p.text_of(w, 3) == "really"
+    let q = Plan {}
+    retext(mut q, w, [2, 3, 4], "this works.")
+    assert q.text_of(w, 2).is_empty() && q.text_of(w, 3) == "this" && q.text_of(w, 4) == "works."
+    let r = Plan {}
+    retext(mut r, w, [3, 4], "And this works.")
+    assert r.text_of(w, 3) == "And this" && r.text_of(w, 4) == "works."
+}
+
+test "a click marks a point, a drag marks a box, and the answer is a version" {
+    let a = ready()
+    step(mut a, .Point)
+    touch_at(mut a, .Down { clicks: 1u32 }, 0.25, 0.25)
+    touch_at(mut a, .Up, 0.25, 0.25)
+    touch_at(mut a, .Down { clicks: 1u32 }, 0.5, 0.5)
+    touch_at(mut a, .Move, 0.25, 0.25)
+    touch_at(mut a, .Up, 0.25, 0.25)
+    assert a.marks.len() == 2 && a.marks[0].w == 0.0 && near(a.marks[1].w, 0.25) && near(a.marks[1].x, 0.25)
+    step(mut a, .Unmark { i: 1 })
+    tell_it(mut a, "cut the um")
+    assert a.asking is .Some(_) && a.field.value.is_empty()
+    assert a.todo.any({ d => match d { .Ask { text, marks, briefing } => text == "cut the um" && marks.len() == 1 && briefing.contains("Mark 1"), _ => false } })
+    step(mut a, .Answered { answer: Answer { reply: "Cut it.", ops: [Op { op: "remove_words", from: .Some(2) }] } })
+    assert a.session.current == 1 && a.session.plan().removed == [2] && a.marks.is_empty() && last(a).card is .Some(_)
+}
+
+test "an answer that would leave nothing, or changes nothing, never claims it worked" {
+    let a = ready()
+    tell_it(mut a, "delete all of it from 0 to 6 seconds")
+    step(mut a, .Answered { answer: Answer { reply: "Gone.", ops: [Op { op: "cut", start: .Some(0.0), end: .Some(6.0) }] } })
+    assert a.session.versions.len() == 1 && last(a).card is .None && last(a).text != "Gone."
+    tell_it(mut a, "sprinkle some magic")
+    step(mut a, .Answered { answer: Answer { reply: "Done!", ops: [Op { op: "aspect", name: .Some("") }] } })
+    assert a.session.versions.len() == 1 && last(a).text != "Done!"
+}
+
+test "stopping ignores a late answer, and a failure gives the message back" {
+    let a = ready()
+    tell_it(mut a, "tighten")
+    step(mut a, .Stop)
+    step(mut a, .Answered { answer: Answer { reply: "Late", ops: [Op { op: "remove_words", from: .Some(2) }] } })
+    assert a.session.versions.len() == 1
+    tell_it(mut a, "tighten")
+    step(mut a, .NotAnswered { why: "Not signed in." })
+    assert a.field.value == "tighten" && a.can_edit()
+}
+
+test "the transcript picks words, corrects them and cuts them" {
+    let a = ready()
+    // The first word is right after the first paragraph's time.
+    let y = 12.0 + SPEAK_H + 10.0
+    step(mut a, .Read { phase: .Down { clicks: 1u32 }, x: 5.0, y, add: false })
+    step(mut a, .Read { phase: .Up, x: 5.0, y, add: false })
+    assert a.pick == .Words { from: 0, to: 0 } && near(a.time, 0.5)
+    step(mut a, .Type)
+    a.typed.set("Howdy")
+    step(mut a, .Typed)
+    assert a.plan.text_of(talk(), 0) == "Howdy" && near(a.length, 6.0)
+    step(mut a, .Delete)
+    assert a.length < 6.0
+    step(mut a, .Restore)
+    assert near(a.length, 6.0) && a.plan.text_of(talk(), 0) == "Howdy"
+    step(mut a, .Tidy { op: "remove_fillers" })
+    assert !is_heard(a.segs, talk()[2]) && a.loose.fillers == 0
+}
+
+test "arrows nudge a caption, and presses close together are one version" {
+    let a = ready()
+    a.now = 100
+    a.pick = .Caption { word: a.lines[0].word }
+    for _ in 0..4 { step(mut a, .Nudge { x: 0.0, y: 0.005 }) }
+    assert a.session.versions.len() == 2 && close(a.plan.style.y, CaptionStyle {}.y + 0.02)
+    a.now = 200
+    step(mut a, .Nudge { x: 0.0, y: 0.005 })
+    assert a.session.versions.len() == 3
+}
+
+test "exporting uses what is current, and nothing else opens meanwhile" {
+    let a = ready()
+    step(mut a, .Exporter { on: true })
+    assert a.exporting && a.todo.any({ d => d is .SuggestPath })
+    step(mut a, .PathIs { path: "/a/out.mp4" })
+    step(mut a, .Export)
+    assert a.todo.any({ d => d == Do.Export { path: "/a/out.mp4" } })
+    a.todo = []
+    step(mut a, .OpenClip { path: "/a/other.mp4" })
+    assert a.todo.is_empty() && a.stage == .Ready
+    step(mut a, .ExportMoved { state: .Saved { path: "/a/out.mp4", facts: "ok" } })
+    assert a.out_path.is_empty()
+}
+
+test "export presets stay what they say, and changing one part makes it custom" {
+    let o = preset_output("YouTube", Output {}, 2160.0)
+    assert o.short == 2160.0 && o.fps == 0.0 && o.preset == "YouTube"
+    assert preset_output("Original quality", Output {}, 720.0).short == 720.0
+    assert level_of(Output { mbps: rate_for(1080.0, 2, "h264"), ..Output {} }) == 2
+    assert size_text(Output { mbps: 8.0, audio: false, ..Output {} }, 10.0) == "Up to 10 MB"
+}
+
+// MARK: The real window layout
+
+priv fn on(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { update(mut a, move m, mut c); move c }
+/// Plays `steps` through the real layout.
+priv fn play(mut a: App, move steps: Vec<ui.Input>) {
+    let w = ui.Scene.open<Msg>(2048, 1280.0, 840.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, draw)
+    for s in steps {
+        w.input_with(mut a, s, draw, on)
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, draw)
+    }
+}
+
+test "space plays, but types a space while writing, and Return sends" {
+    let a = ready()
+    play(mut a, [.Key { key: .Space }])
+    assert a.playing
+    a.playing = false
+    let x = 1280.0 - a.panel_w() + 60.0
+    let y = a.top_h() + a.body_h() - 72.0
+    play(mut a, [.Down { x, y }, .Up { x, y }, .Commit { text: "cut" }, .Key { key: .Space }, .Commit { text: "it" }, .Key { key: .Enter }])
+    assert !a.playing && a.asking == .Some("cut it")
+}
+
+test "dragging on the preview in the window draws the box where the pointer went" {
+    let a = ready()
+    step(mut a, .Point)
+    let (w, h) = a.video_size()
+    let (sw, sh) = a.stage()
+    let (x, y) = ((sw - w) / 2.0 + w * 0.25, a.top_h() + (sh - h) / 2.0 + h * 0.25)
+    play(mut a, [.Move { x, y }, .Down { x, y }, .Move { x: x + w * 0.1, y: y + h * 0.1 }, .Move { x: x + w * 0.5, y: y + h * 0.25 }, .Up { x: x + w * 0.5, y: y + h * 0.25 }])
+    assert a.marks.len() == 1
+    let m = a.marks[0]
+    assert near(m.x, 0.25) && near(m.y, 0.25) && near(m.w, 0.5) && near(m.h, 0.25)
+}
+
+test "a press on the timeline in the window lands on the moment under it" {
+    let a = ready()
+    let y = 840.0 - a.timeline_h() + TOOLS_H + 10.0
+    let x = NAMES_W + a.x_of(3.0)
+    play(mut a, [.Move { x, y }, .Down { x, y }, .Up { x, y }])
+    assert near(a.time, 3.0)
+}
+
+test "the layout fits at the smallest and a large window, with every panel" {
+    for (w, h) in [(960.0f32, 640.0f32), (1280.0f32, 840.0f32), (2200.0f32, 1300.0f32)] {
+        let a = ready()
+        step(mut a, .Sized { w, h })
+        step(mut a, .Library)
+        let (vw, vh) = a.video_size()
+        let (sw, sh) = a.stage()
+        assert vw <= sw && vh <= sh && vh > 150.0
+        assert a.timeline_h() + a.body_h() + a.top_h() <= h + 0.5
+        assert a.tracks().h + TOOLS_H <= a.timeline_h()
+        assert a.tabs_end() < w - RIGHT_W
+    }
+}
+
+test "the home screen opens a clip with a request and sends it once the clip is listened to" {
+    let a = fresh()
+    step(mut a, .Chosen { path: "/a/talk.mp4" })
+    assert a.attached == .Some("/a/talk.mp4") && a.stage == .Empty
+    a.draft.set("cut the um")
+    step(mut a, .Begin)
+    assert a.stage == .Opening && a.first == .Some("cut the um")
+    step(mut a, .Opened { session: Session.new("/a/talk.mp4", 6.0, 1080.0, 1920.0), env: loud(talk()), fps: 30.0 })
+    assert a.page == .Edit && a.listening && a.asking is .None && a.attached is .None
+    step(mut a, .Heard { words: talk() })
+    assert a.asking == .Some("cut the um") && a.first is .None
+}
+
+test "opened videos stay on the lists, newest first, and closing or removing one is not losing it" {
+    let a = ready()
+    a.now = 5000
+    let other = Session.new("/b/walk.mp4", 6.0, 1920.0, 1080.0)
+    other.words = .Some([])
+    step(mut a, .OpenClip { path: "/b/walk.mp4" })
+    step(mut a, .Opened { session: move other, env: loud(talk()), fps: 30.0 })
+    assert a.library.len() == 2 && a.library[0].title == "walk" && a.library[0].edited == 5000
+    assert a.library[0].slot != a.library[1].slot && a.tabs.len() == 2
+    step(mut a, .CloseTab { path: "/b/walk.mp4" })
+    assert a.page == .Home && a.stage == .Empty && a.tabs.len() == 1 && a.library.len() == 2
+    step(mut a, .Forget { path: "/b/walk.mp4" })
+    assert a.library.len() == 1 && a.todo.any({ d => match d { .Forget { path } => path == "/b/walk.mp4", _ => false } })
+}
+
+test "a video can't be closed while it is being worked on" {
+    let a = ready()
+    tell_it(mut a, "tighten")
+    let path = a.session.path.clone()
+    step(mut a, .CloseTab { path: path.clone() })
+    step(mut a, .Forget { path })
+    assert a.stage == .Ready && a.trouble is .Some(_) && a.library.len() == 1
+}
+
+test "the model menu picks a model and closes" {
+    let a = ready()
+    step(mut a, .Open { menu: .Model })
+    step(mut a, .Tick)
+    assert a.menu == .Model
+    step(mut a, .Model { name: "opus" })
+    assert a.menu == .None && a.settings.model == "opus"
+    assert claude_command("claude", "/bin", a.settings).args.contains("opus") && !claude_command("claude", "/bin", Settings {}).args.contains("--model")
+}
+
+test "times and search read the way people write them" {
+    assert ago(100, 90) == "Just now" && ago(1000, 400) == "10 min ago" && ago(200000, 100000) == "Yesterday" && ago(9, 0) == "Earlier"
+    assert short_clock(65.4) == "1:05" && short_clock(59.7) == "1:00" && timecode(61.5, 30.0) == "01:01:15"
+    assert matches("My Talk", "talk") && matches("x", " ") && !matches("My Talk", "walk")
+}
+
+test "a half-written request goes along when a video from the lists is opened" {
+    let a = ready()
+    step(mut a, .Home)
+    a.draft.set("cut the um")
+    step(mut a, .OpenClip { path: a.session.path.clone() })
+    assert a.page == .Edit && a.field.value == "cut the um" && a.draft.value.is_empty() && a.asking is .None
+}
+
+test "Escape closes the export sheet, and the tabs and menus answer a press" {
+    let a = ready()
+    step(mut a, .Exporter { on: true })
+    play(mut a, [.Key { key: .Escape }])
+    assert !a.exporting
+    let x = 1280.0 - a.panel_w() + 130.0
+    let y = a.top_h() + PANEL_TABS_H / 2.0
+    play(mut a, [.Move { x, y }, .Down { x, y }, .Up { x, y }])
+    assert a.tab() == .Transcript
+    let hx = 1280.0 - 160.0
+    play(mut a, [.Move { x: hx, y: 22.0 }, .Down { x: hx, y: 22.0 }, .Up { x: hx, y: 22.0 }])
+    assert a.menu == .History
+    play(mut a, [.Key { key: .Escape }])
+    assert a.menu == .None
+}

@@ -1,0 +1,128 @@
+/// One open clip with its words, its versions and the chat about it. It is saved after every change
+/// and comes back when the same clip is opened again.
+namespace bloodeditor
+
+@derive(std.Json, Eq, Show)
+pub struct Version { plan: Plan, label: str, from: Option<u64> = .None, at: u64 = 0 }
+
+@derive(std.Json, Eq, Show)
+pub struct Note { mine: bool, text: str, version: Option<u64> = .None, card: Option<Card> = .None }
+
+@derive(std.Json, Eq, Show)
+pub struct Session {
+    path: str
+    duration: f64
+    width: f64 = 0.0
+    height: f64 = 0.0
+    /// `.None` until the clip has been listened to.
+    words: Option<Vec<Word>> = .None
+    /// Faces seen in the clip; `.None` until it has been looked through.
+    faces: Option<Vec<Face>> = .None
+    versions: Vec<Version> = []
+    current: u64 = 0
+    /// Versions to go back to with Undo and forward to with Redo, the nearest last.
+    back: Vec<u64> = []
+    ahead: Vec<u64> = []
+    chat: Vec<Note> = []
+    /// The shown version's length, and when it was last open (seconds since 1970).
+    length: f64 = 0.0
+    edited: u64 = 0
+    /// Taken off the lists by the user.
+    hidden: bool = false
+}
+
+pub fn Session.new(path: str, duration: f64, width: f64, height: f64) -> Session {
+    Session { path: path.clone(), duration, width, height, versions: [Version { plan: Plan {}, label: "Original" }] }
+}
+
+pub fn Session.plan(s: Session) -> Plan { s.versions[s.current].plan.clone() }
+pub fn Session.heard(s: Session) -> Vec<Word> { s.words.clone() ?? [] }
+pub fn Session.segs(s: Session, env: [f32]) -> Vec<Seg> { segments(s.versions[s.current].plan, s.heard(), env, s.duration) }
+
+/// Shows another version; Undo comes back from it.
+pub fn Session.go(mut s: Session, to: u64) {
+    if to >= s.versions.len() || to == s.current { return }
+    s.back.push(s.current)
+    s.ahead = []
+    s.current = to
+}
+
+/// Adds a version made from the current one and shows it. Older versions never change.
+pub fn Session.add(mut s: Session, move plan: Plan, label: str) -> u64 {
+    s.versions.push(Version { plan: move plan, label: label.clone(), from: .Some(s.current) })
+    s.go(s.versions.len() - 1)
+    s.current
+}
+
+/// Projects from before Undo existed step back to the version theirs was made from.
+pub fn Session.undo_to(s: Session) -> Option<u64> {
+    if s.back.len() > 0 { return .Some(s.back[s.back.len() - 1]) }
+    if s.ahead.is_empty() { s.versions[s.current].from } else { .None }
+}
+pub fn Session.undo(mut s: Session) -> bool {
+    let .Some(to) = s.undo_to() else { return false }
+    if to >= s.versions.len() { return false }
+    if !s.back.is_empty() { let _ = try s.back.pop() }
+    s.ahead.push(s.current)
+    s.current = to
+    true
+}
+pub fn Session.redo(mut s: Session) -> bool {
+    let to = try { s.ahead.pop()? } catch { _ => return false }
+    if to >= s.versions.len() { return false }
+    s.back.push(s.current)
+    s.current = to
+    true
+}
+
+pub fn Session.say(mut s: Session, mine: bool, text: str, version: Option<u64>) {
+    s.chat.push(Note { mine, text: text.clone(), version })
+}
+
+/// A version's name in the history: its own, or what it changed.
+pub fn Session.rename(mut s: Session, v: u64, name: str) { if v < s.versions.len() && !name.trim().is_empty() { s.versions[v].label = name.trim().clone() } }
+
+pub fn data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODEDITOR_HOME") is .Some(d) { return d.clone() }
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "$home/Library/Application Support/BloodEditor"
+}
+
+fn file_for(path: str) -> str needs { std.sys.Env } {
+    let dir = data_dir()
+    let key = std.hash.xxh64(std.bytes.of_str(path), 0)
+    "$dir/projects/$key.json"
+}
+
+pub fn Session.save(s: Session) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = data_dir()
+    std.sys.Fs.make_dir_all("$dir/projects")?
+    let text = std.json.encode(s)
+    std.sys.Fs.write_atomic(file_for(s.path), std.bytes.of_str(text))?
+}
+
+/// The saved session for `path`, unless the file there is a different length now.
+pub fn Session.reopen(path: str, duration: f64) -> Option<Session> needs { std.sys.Env, std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(file_for(path))? } catch { _ => return .None }
+    let s = try { std.json.decode<Session>(text)? } catch { _ => return .None }
+    let off = s.duration - duration
+    if off > 0.05 || off < -0.05 || s.versions.is_empty() || s.current >= s.versions.len() { return .None }
+    .Some(s)
+}
+
+/// A file's name without its folder and ending.
+pub fn stem(path: str) -> str {
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let dots = name.split(".")
+    if dots.len() < 2 { return name }
+    let end = dots[dots.len() - 1].len() + 1
+    if name.len() > end { name[0..name.len() - end].clone() } else { name }
+}
+
+/// The folder a file is in.
+pub fn folder(path: str) -> Option<str> {
+    let parts = path.split("/")
+    let end = parts[parts.len() - 1].len() + 1
+    if path.len() > end { .Some(path[0..path.len() - end].clone()) } else { .None }
+}

@@ -1,0 +1,172 @@
+/// `bloodeditor edit CLIP STEPS...`: the same editor without its window. Steps run in order:
+///   --ask TEXT            a request, the way it is typed in the window (--cut-silences is short for one)
+///   --ops JSON            changes the way the assistant answers with them, like [{"op":"aspect","name":"1:1"}]
+///   --music FILE          a song under the video
+///   --mark T,X,Y[,W,H]    a spot for the next --ask
+///   --undo, --redo
+///   --still T,FILE.png    the finished frame at T seconds
+///   --subtitles FILE.srt
+///   --timeline FILE.json  the cuts, captions and effects exactly as they are played and exported
+///   --set NAME=VALUE      export settings: short, fps, codec, mbps, kbps, captions, audio
+///   -o OUT.mp4            exports
+namespace bloodeditor
+
+@derive(Eq, Show)
+pub struct Stopped { why: str }
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$line") }
+
+/// Waits until `state` leaves `WORKING`, running the main thread's queue meanwhile.
+priv fn settle(state: || -> i32) -> i32 needs { Native } {
+    while state() == WORKING { Native.pump(0.02) }
+    state()
+}
+
+pub fn open_clip(path: str) needs { Native } fails { Stopped } {
+    Native.import_clip(std.bytes.of_str(path))
+    if settle({ => Native.import_state() }) != DONE { fail Stopped { why: media_error() } }
+}
+
+pub fn load(s: Session, env: [f32], preview: i32) needs { Native } fails { Stopped } {
+    let json = wire(s.plan(), s.heard(), s.segs(env))
+    Native.load_edit(std.bytes.of_str(json), 0.0, preview)
+    if settle({ => Native.edit_state() }) != DONE { fail Stopped { why: media_error() } }
+}
+
+priv fn numbers(text: str) -> Vec<f64> fails { Stopped } {
+    let out: Vec<f64> = []
+    for part in text.split(",") {
+        out.push(try { std.json.decode<f64>(part.trim())? } catch { _ => fail Stopped { why: "--mark takes T,X,Y or T,X,Y,W,H" } })
+    }
+    if out.len() != 3 && out.len() != 5 { fail Stopped { why: "--mark takes T,X,Y or T,X,Y,W,H" } }
+    out
+}
+
+priv fn set_output(mut o: Output, text: str) fails { Stopped } {
+    let parts = text.split("=")
+    if parts.len() != 2 { fail Stopped { why: "--set takes NAME=VALUE" } }
+    let v = parts[1]
+    let n = try { std.json.decode<f64>(v)? } catch { _ => 0.0 }
+    match parts[0] {
+        "short" => { o.short = n }, "fps" => { o.fps = n }, "mbps" => { o.mbps = n }, "kbps" => { o.kbps = n }
+        "codec" => { o.codec = v.clone() }, "captions" => { o.captions = v == "on" }, "audio" => { o.audio = v == "on" }
+        _ => fail Stopped { why: "I don't know the export setting ${parts[0]}" }
+    }
+}
+
+priv fn tell(before: Plan, s: Session, src: Source) needs { std.sys.Stdio } {
+    let card = changed(before, s.plan(), src)
+    if card is .Some(c) {
+        say("Version ${s.current + 1}: ${c.title}")
+        for r in c.rows { say("  ${r.name}: ${if r.from.is_empty() { "" } else { "${r.from} -> " }}${r.to}") }
+    } else { say("Nothing changed.") }
+}
+
+/// Claude's answer to `text`.
+priv fn answered(s: Session, src: Source, env: [f32], text: str, marks: [Mark]) -> Answer needs { Native, std.sys.Host } fails { Stopped, NoAnswer, std.sys.IoError } {
+    let pictures: Vec<Vec<u8>> = []
+    if marks.len > 0 {
+        load(s, env, 0)?
+        let dir = data_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        for m in marks {
+            if Native.still(m.out, m.x, m.y, m.w, m.h, std.bytes.of_str("$dir/mark.jpg")) != 0 { fail Stopped { why: "That spot couldn't be read." } }
+            pictures.push(std.sys.Fs.read("$dir/mark.jpg")?)
+        }
+    }
+    let .Some(claude) = find_tool("claude") else { fail Stopped { why: "Claude Code isn't installed." } }
+    let job = start_job(claude_command(claude, tool_path(), Settings {}), message_line(briefing(s, src, marks, text), pictures))?
+    while !job.poll(1_000_000_000) {}
+    let (said, err) = (move job).finish()
+    answer_from(said, err)?
+}
+
+pub fn edit_command(args: [str]) needs { Native, std.sys.Host } fails { Stopped, NotHeard, NoAnswer, std.sys.IoError } {
+    if args.len == 0 { fail Stopped { why: "Which clip? bloodeditor edit CLIP --ask \"remove silences\" -o OUT.mp4" } }
+    let path = std.sys.Fs.resolve(args[0])?
+    open_clip(path)?
+    let env = loudness()
+    let dur = Native.duration()
+    let s = Session.reopen(path, dur) ?? Session.new(path, dur, Native.width(), Native.height())
+    say("Opened ${secs(dur)} s, ${s.width.to_u64()}x${s.height.to_u64()}, version ${s.current + 1}")
+    if s.words is .None {
+        let job = start_listening(path)?
+        while !job.poll(1_000_000_000) {}
+        let (heard, _) = (move job).finish()
+        s.words = .Some(words_from(heard)?)
+    }
+    if s.faces is .None {
+        Native.find_faces()
+        let _ = settle({ => Native.faces_state() })
+        s.faces = found_faces()
+    }
+    s.save()?
+    say("Heard ${s.heard().len()} words, saw a face ${(s.faces.clone() ?? []).len()} times")
+    let set = Output { fps: 0.0 }
+    let marks: Vec<Mark> = []
+    let i: u64 = 1
+    while i < args.len {
+        let step = args[i]
+        let value = if i + 1 < args.len { args[i + 1].clone() } else { "" }
+        i += 2
+        let was = s.plan()
+        let src = Source { words: s.heard(), env: env.clone(), dur, faces: s.faces.clone() ?? [], timed: names_time(value), shape: Plan {}.shape(s.width, s.height) }
+        match step {
+            "--ask" | "--cut-silences" => {
+                let text = if step == "--ask" { value } else { i -= 1; "remove silences" }
+                let ops: Vec<Op> = match quick(text, false) {
+                    .Some(.Ops { ops }) => ops
+                    .Some(_) => fail Stopped { why: "Use --undo, --redo, --still and -o for that." }
+                    .None => {
+                        let answer = answered(s, src, env, text, marks)?
+                        if answer.ops.is_empty() { say("Claude: ${answer.reply}") }
+                        answer.ops
+                    }
+                }
+                marks = []
+                let (next, bad) = applied(was, ops, src)
+                for b in bad { say("Skipped a change: $b") }
+                if next != was { let _ = s.add(move next, text) }
+                tell(was, s, src)
+            }
+            "--ops" => {
+                let ops = try { std.json.decode<Vec<Op>>(value)? } catch { _ => fail Stopped { why: "Those changes can't be read." } }
+                let (next, bad) = applied(was, ops, src)
+                for b in bad { say("Skipped a change: $b") }
+                if next != was { let _ = s.add(move next, "changes") }
+                tell(was, s, src)
+            }
+            "--music" => {
+                let next = was.clone()
+                next.music = .Some(Music { path: std.sys.Fs.resolve(value)? })
+                let _ = s.add(move next, "music")
+                tell(was, s, src)
+            }
+            "--mark" => {
+                let m = numbers(value)?
+                marks.push(Mark { t: to_source(s.segs(env), m[0]), out: m[0], x: m[1], y: m[2], w: if m.len() == 5 { m[3] } else { 0.0 }, h: if m.len() == 5 { m[4] } else { 0.0 } })
+            }
+            "--undo" => { i -= 1; if !s.undo() { fail Stopped { why: "There is nothing to undo." } }; tell(was, s, src) }
+            "--redo" => { i -= 1; if !s.redo() { fail Stopped { why: "There is nothing to redo." } }; tell(was, s, src) }
+            "--set" => set_output(mut set, value)?
+            "--still" => {
+                let at = value.split(",")
+                if at.len() != 2 { fail Stopped { why: "--still takes T,FILE.png" } }
+                let t = try { std.json.decode<f64>(at[0])? } catch { _ => fail Stopped { why: "--still takes T,FILE.png" } }
+                load(s, env, 0)?
+                if Native.still(t, -1.0, 0.0, 0.0, 0.0, std.bytes.of_str(at[1])) != 0 { fail Stopped { why: "That frame couldn't be read." } }
+                say("Saved ${at[1]}")
+            }
+            "--subtitles" => { let text = srt(was, s.heard(), s.segs(env)); std.sys.Fs.write_atomic(value, std.bytes.of_str(text))?; say("Saved $value") }
+            "--timeline" => { std.sys.Fs.write_atomic(value, std.bytes.of_str(wire(was, s.heard(), s.segs(env))))?; say("Saved $value") }
+            "-o" => {
+                if !start_export(was, s.heard(), s.segs(env), set, value) || settle({ => Native.export_state() }) != DONE { fail Stopped { why: media_error() } }
+                say("Saved $value: ${export_facts()}")
+            }
+            _ => fail Stopped { why: "I don't know the step $step" }
+        }
+        s.save()?
+    }
+    let segs = s.segs(env)
+    say("Version ${s.current + 1}: ${secs(total(segs))} s in ${segs.len()} ${if segs.len() == 1 { "piece" } else { "pieces" }}")
+}

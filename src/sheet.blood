@@ -1,0 +1,147 @@
+/// The export window: where the video is going, how it is written, and how that is getting on.
+namespace bloodeditor
+
+const SHEET_W: f32 = 480.0
+
+/// The settings each place wants. `short` and `fps` are the clip's own.
+pub fn preset_output(name: str, o: Output, short: f64) -> Output {
+    let out = o.clone()
+    out.preset = name.clone()
+    match name {
+        "Instagram Reels" | "YouTube Shorts" | "TikTok" => { out.short = 1080.0; out.fps = 30.0; out.codec = "h264"; out.mbps = 12.0; out.kbps = 192.0; out.audio = true }
+        "YouTube" => { out.short = if short >= 2160.0 { 2160.0 } else { 1080.0 }; out.fps = 0.0; out.codec = "h264"; out.mbps = if short >= 2160.0 { 45.0 } else { 16.0 }; out.kbps = 320.0; out.audio = true }
+        "Original quality" => { out.short = std.num.max(short, 240.0); out.fps = 0.0; out.codec = "hevc"; out.mbps = rate_for(std.num.max(short, 240.0), 2, "hevc"); out.kbps = 320.0; out.audio = true }
+        _ => {}
+    }
+    out
+}
+
+/// Megabits a second for a quality from 0 (small) to 2 (best).
+pub fn rate_for(short: f64, level: u64, codec: str) -> f64 {
+    let base = short * short * 16.0 / 9.0 * 30.0 / 1_000_000.0
+    let bits = match level { 0 => 0.10, 1 => 0.19, _ => 0.32 }
+    std.f64.round(std.num.max(base * bits * (if codec == "hevc" { 0.6 } else { 1.0 }), 1.0) * 10.0) / 10.0
+}
+priv fn apart(a: f64, b: f64) -> f64 { if a > b { a - b } else { b - a } }
+pub fn level_of(o: Output) -> u64 {
+    let best: u64 = 0
+    for l in 1..3u64 { if apart(rate_for(o.short, l, o.codec), o.mbps) < apart(rate_for(o.short, best, o.codec), o.mbps) { best = l } }
+    best
+}
+
+/// Roughly how big the file will be. ProRes has no fixed rate, so its size is not guessed.
+pub fn size_text(o: Output, length: f64) -> str {
+    if o.codec == "prores" { return "Large" }
+    let mb = (o.mbps + (if o.audio { o.kbps / 1000.0 } else { 0.0 })) * length / 8.0
+    if mb >= 1000.0 { "Up to ${(mb / 100.0 + 0.5).to_u64() / 10}.${(mb / 100.0 + 0.5).to_u64() % 10} GB" } else { "Up to ${std.num.max((mb + 0.5).to_u64(), 1)} MB" }
+}
+
+fn export_sheet(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(tint(0u32, 0.5)), fade_enter: true, ..ui.Style.plain() })
+    let o = a.settings.output
+    v.stack("sheet-area", ui.Box { style: st, ..ui.Box.fixed(a.win_w, a.win_h) }) { mut v =>
+        v.col("mid", ui.Box { align: .Center, justify: .Center, gap: 0.0, ..ui.Box.fixed(a.win_w, a.win_h) }) { mut v =>
+            v.col("sheet", ui.Box { w: .Fixed { pt: SHEET_W }, h: .Hug, gap: 0.0, style: v.style(ui.Style { overlay: true, bg: .Some(rgb(SIDE)), border_w: 1.0, border: .Some(rgb(0x3C3C42u32)), radius: 12.0, shadow_blur: 50.0, shadow_dy: 18.0, shadow_alpha: 0.55, ..ui.Style.plain() }), pad: ui.Insets.all(20.0) }) { mut v =>
+                v.key(.Escape, ui.Mods {}, .Escape)
+                if a.saving is .No { v.key(.Enter, ui.Mods {}, .Export) }
+                v.row("head", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
+                    v.text("title", "Export", inked(mut v, 16.0, SEMI, INK))
+                    push(mut v, "push")
+                    tool_of(mut v, "close", "xmark", "Close (Esc)", 26.0, 11.0, false, true, .Exporter { on: false })
+                }
+                drop_by(mut v, "g0", 10.0)
+                match a.saving {
+                    .Running { done } => running(done, mut v)
+                    .Saved { path, facts } => saved(path, facts, mut v)
+                    .No => settings(a, o, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn running(done: f64, mut v: ui.View<Msg>) {
+    let w = SHEET_W - 40.0
+    v.row("line", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+        small(mut v, "text", if done >= 0.999 { "Checking the finished file" } else { "Writing the video" }, 13.0, DIM)
+        push(mut v, "push")
+        v.text("n", "${(done * 100.0).to_u64()}%", digits(mut v, 13.0, INK))
+    }
+    drop_by(mut v, "g1", 8.0)
+    v.row("bar", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(PRESS)), radius: 3.0, clip_children: true, ..ui.Style.plain() }), ..ui.Box.fixed(w, 6.0) }) { mut v => v.rect("fill", ui.Box { style: filled(mut v, RED), ..ui.Box.fixed(std.num.max(w * done.to_f32(), 2.0), 6.0) }) }
+    drop_by(mut v, "g2", 18.0)
+    v.row("do", ui.Box { h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center }) { mut v => push(mut v, "push"); button(mut v, "hide", "Keep editing", .Quiet, true, .Exporter { on: false }); button(mut v, "stop", "Cancel export", .Quiet, true, .StopExport) }
+}
+
+priv fn saved(path: str, facts: str, mut v: ui.View<Msg>) {
+    v.row("line", ui.Box { h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Center }) { mut v => symbol(mut v, "tick", "checkmark.circle.fill", 14.0, GREEN); fitted(mut v, "name", "${stem(path)} is ready", SHEET_W - 80.0, 13.5, MEDIUM, INK) }
+    v.row("facts", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center, pad: ui.Insets { left: 29.0 } }) { mut v => small(mut v, "text", facts, 12.0, DIM) }
+    drop_by(mut v, "g", 18.0)
+    v.row("do", ui.Box { h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center }) { mut v => push(mut v, "push"); button(mut v, "show", "Show in Finder", .Quiet, true, .Reveal); button(mut v, "open", "Open video", .Main, true, .Play) }
+}
+
+priv fn custom_out(move n: Output) -> Msg { .Out { o: Output { preset: "Custom", ..n } } }
+
+priv fn settings(a: App, o: Output, mut v: ui.View<Msg>) {
+    let w = SHEET_W - 40.0
+    let short = std.num.min(a.session.width, a.session.height)
+    // Under 13 points two lines fit in a button this tall, and the toolkit then starts the text at the top.
+    let names: [str; 6] = ["Instagram Reels", "YouTube Shorts", "TikTok", "YouTube", "Original quality", "Custom"]
+    for r in 0..2u64 {
+        v.row_at("presets", r, ui.Box { h: .Fixed { pt: 34.0 }, gap: 6.0, align: .Center }) { mut v =>
+            for k in 0..3u64 {
+                let name = names[r * 3 + k]
+                let on = o.preset == name
+                let st = v.style(ui.Style { bg: .Some(rgb(if on { PRESS } else { RAISED })), hover_bg: .Some(rgb(if on { PRESS } else { HOVER })), color: .Some(rgb(if on { INK } else { 0xCFCFD6u32 })), border_w: if on { 1.5 } else { 0.0 }, border: .Some(rgb(PICKED)), radius: 6.0, font: ui.Font { align: .Center, ..type_of(13.0, MEDIUM) }, pad: ui.Insets.xy(0.0, 0.0), ..ui.Style.plain() })
+                v.button_box("p$k", name, .Fixed { pt: (w - 12.0) / 3.0 }, .Fixed { pt: 28.0 }, st, .Out { o: preset_output(name, o, short) })
+                if on { v.describe(ui.SELECTED, "") }
+            }
+        }
+    }
+    drop_by(mut v, "g1", 8.0)
+    let level = level_of(o)
+    let sizes: [f64; 4] = [720.0, 1080.0, 1440.0, 2160.0]
+    setting(mut v, "size", "Resolution") { mut v => choices(mut v, "pick", 300.0, [("720p", o.short == 720.0), ("1080p", o.short == 1080.0), ("1440p", o.short == 1440.0), ("4K", o.short == 2160.0)], true, { i => custom_out(Output { short: sizes[i], mbps: rate_for(sizes[i], level, o.codec), ..o.clone() }) }) }
+    let rates: [f64; 4] = [0.0, 24.0, 30.0, 60.0]
+    setting(mut v, "fps", "Frame rate") { mut v => choices(mut v, "pick", 300.0, [("Original", o.fps == 0.0), ("24", o.fps == 24.0), ("30", o.fps == 30.0), ("60", o.fps == 60.0)], true, { i => custom_out(Output { fps: rates[i], ..o.clone() }) }) }
+    let codecs: [str; 3] = ["h264", "hevc", "prores"]
+    setting(mut v, "codec", "Format") { mut v => choices(mut v, "pick", 300.0, [("H.264", o.codec == "h264"), ("HEVC", o.codec == "hevc"), ("ProRes", o.codec == "prores")], true, { i => custom_out(Output { codec: codecs[i].clone(), mbps: rate_for(o.short, level, codecs[i]), ..o.clone() }) }) }
+    if o.codec != "prores" { setting(mut v, "quality", "Quality") { mut v => choices(mut v, "pick", 300.0, [("Small file", level == 0), ("Good", level == 1), ("Best", level == 2)], true, { i => custom_out(Output { mbps: rate_for(o.short, i, o.codec), ..o.clone() }) }) } }
+    let sound: [f64; 3] = [0.0, 192.0, 320.0]
+    setting(mut v, "audio", "Sound") { mut v => choices(mut v, "pick", 300.0, [("None", !o.audio), ("Standard", o.audio && o.kbps < 256.0), ("High", o.audio && o.kbps >= 256.0)], true, { i => custom_out(Output { audio: i > 0, kbps: if i > 0 { sound[i] } else { o.kbps }, ..o.clone() }) }) }
+    drop_by(mut v, "g2", 6.0)
+    rule_across(mut v, "rule")
+    drop_by(mut v, "g3", 6.0)
+    toggle(mut v, "captions", "Captions in the picture", o.captions, w, .Out { o: Output { captions: !o.captions, ..o.clone() } })
+    toggle(mut v, "subtitles", "Also save a subtitle file (.srt)", o.subtitles, w, .Out { o: Output { subtitles: !o.subtitles, ..o.clone() } })
+    drop_by(mut v, "g4", 6.0)
+    rule_across(mut v, "rule2")
+    v.row("where", ui.Box { h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center }) { mut v =>
+        small(mut v, "label", "Save to", 12.0, DIM)
+        fitted(mut v, "path", if a.out_path.is_empty() { "…" } else { last_part(a.out_path) }, 230.0, 12.5, REGULAR, INK)
+        push(mut v, "push")
+        button_h(mut v, "change", "Change…", .Quiet, true, 26.0, .PickExport)
+    }
+    drop_by(mut v, "g5", 8.0)
+    v.row("do", ui.Box { h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center }) { mut v =>
+        small(mut v, "size", "${size_text(o, a.length)} · ${short_clock(a.length)}", 12.0, DIM)
+        push(mut v, "push")
+        button(mut v, "cancel", "Cancel", .Quiet, true, .Exporter { on: false })
+        button(mut v, "go", "Export", .Main, !a.out_path.is_empty(), .Export)
+    }
+}
+
+/// The folder and file name at the end of a path.
+fn last_part(path: str) -> str {
+    let parts = [p.clone() for p in path.split("/") if !p.is_empty()]
+    let n = parts.len()
+    if n < 2 { path.clone() } else { "${parts[n - 2]}/${parts[n - 1]}" }
+}
+
+priv fn setting(mut v: ui.View<Msg>, key: str, label: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
+        small(mut v, "label", label, 12.5, DIM)
+        push(mut v, "push")
+        body(mut v)
+    }
+}

@@ -1,0 +1,54 @@
+/// A helper program running beside the app, polled so the window never waits for it.
+namespace bloodeditor
+
+pub linear struct Job { child: std.sys.IoChild, out: std.bytes.Bytes }
+
+pub fn start_job(cmd: std.sys.Command, input: str) -> Job needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    // A program that quits early closes its input; its output still says why.
+    let _ = try child.write_all(std.bytes.of_str(input))
+    child.close_stdin()
+    Job { child: move child, out: std.bytes.Bytes.new() }
+}
+
+/// Takes in what the program has written. True once it has finished writing.
+pub fn Job.poll(mut j: Job, wait_ns: u64) -> bool {
+    while true {
+        let n = try { j.child.read_stdout_within(mut j.out, wait_ns)? } catch { std.sys.IoError { kind, .. } => return kind != .TimedOut }
+        if n == 0 { return true }
+    }
+    true
+}
+
+/// Everything the program wrote, and its error output.
+pub fn Job.finish(move j: Job) -> (str, str) needs { std.sys.Process } {
+    let Job { child, out } = move j
+    let err = try { (move child).close()?.stderr } catch { _ => "" }
+    (std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move out)), err)
+}
+
+pub fn Job.stop(move j: Job) needs { std.sys.Process } {
+    let Job { child, out: _ } = move j
+    (move child).abort()
+}
+
+/// Folders where command line tools live. An app opened from the Finder doesn't get the shell's PATH.
+pub fn tool_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    "$path:$home/.local/bin:$home/.claude/local:/opt/homebrew/bin:/usr/local/bin:$home/.bun/bin:$home/.npm-global/bin:$home/.volta/bin"
+}
+
+/// The first `name` in `tool_path`.
+pub fn find_tool(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for dir in std.path.split_paths(tool_path()) {
+        if dir.is_empty() { continue }
+        let p = "$dir/$name"
+        let found = try { std.sys.Fs.exists(p)? } catch { _ => false }
+        if found { return .Some(p) }
+    }
+    .None
+}
+
+/// How much the program has written so far.
+pub fn Job.written(j: Job) -> u64 { j.out.len() }

@@ -1,0 +1,163 @@
+/// What a version changed, worked out by comparing the two plans. Every number shown to the user
+/// comes from here, never from the assistant.
+namespace bloodeditor
+
+/// One changed value: `from` is empty when there was none before.
+@derive(std.Json, Eq, Show)
+pub struct Row { name: str, from: str = "", to: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Card {
+    title: str
+    rows: Vec<Row> = []
+    /// The first changed moment, in the clip.
+    at: Option<f64> = .None
+    /// Whether anything was cut or brought back, so the cuts can be looked through.
+    cuts: bool = false
+}
+
+priv fn count(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+pub fn tenths(t: f64) -> str {
+    let n = (std.num.max(t, 0.0) * 10.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10}s"
+}
+priv fn row(mut out: Vec<Row>, name: str, from: str, to: str) { if from != to { out.push(Row { name: name.clone(), from: from.clone(), to: to.clone() }) } }
+priv fn on_off(v: bool) -> str { if v { "On" } else { "Off" } }
+priv fn shape_name(a: str) -> str { if a.is_empty() { "Original" } else { a.clone() } }
+
+priv fn style_rows(a: CaptionStyle, b: CaptionStyle) -> Vec<Row> {
+    let out: Vec<Row> = []
+    row(mut out, "Size", "${points(a.size)}", "${points(b.size)}")
+    row(mut out, "Position", percent(a.y), percent(b.y))
+    row(mut out, "Across", percent(a.x), percent(b.x))
+    row(mut out, "Color", colour_label(a.color), colour_label(b.color))
+    row(mut out, "Highlight", colour_label(a.highlight), colour_label(b.highlight))
+    row(mut out, "Font", font_label(a.font), font_label(b.font))
+    row(mut out, "Weight", "${a.weight}", "${b.weight}")
+    row(mut out, "Outline", percent(a.outline), percent(b.outline))
+    row(mut out, "Shadow", percent(a.shadow), percent(b.shadow))
+    row(mut out, "Background", percent(a.back), percent(b.back))
+    if b.back > 0.0 { row(mut out, "Background color", colour_label(a.back_color), colour_label(b.back_color)) }
+    row(mut out, "Animation", anim_label(a.anim), anim_label(b.anim))
+    row(mut out, "Words per caption", "${a.per_line}", "${b.per_line}")
+    row(mut out, "Lines", "${a.lines}", "${b.lines}")
+    row(mut out, "Capitals", on_off(a.upper), on_off(b.upper))
+    row(mut out, "Alignment", a.align, b.align)
+    row(mut out, "Letter spacing", percent(a.spacing), percent(b.spacing))
+    row(mut out, "Line spacing", percent(a.leading), percent(b.leading))
+    out
+}
+
+/// The difference between `a` and `b`, or `.None` when the finished video is the same.
+pub fn changed(a: Plan, b: Plan, src: Source) -> Option<Card> {
+    if a == b { return .None }
+    let was = segments(a, src.words, src.env, src.dur)
+    let now = segments(b, src.words, src.env, src.dur)
+    let titles: Vec<str> = []
+    let rows: Vec<Row> = []
+    let at: Option<f64> = .None
+
+    // Cuts: compare what is missing from each.
+    let gone_was = [Span { a: g.a, b: g.b } for g in gaps(was, src.dur)]
+    let gone_now = [Span { a: g.a, b: g.b } for g in gaps(now, src.dur)]
+    let fresh = [s for s in minus(gone_now, gone_was.clone()) if s.b - s.a > 0.03]
+    let back = [s for s in minus(gone_was, gone_now.clone()) if s.b - s.a > 0.03]
+    let cut = !fresh.is_empty() || !back.is_empty()
+    if cut {
+        let lost: u64 = 0
+        let found: u64 = 0
+        for w in src.words { let (h0, h1) = (is_heard(was, w), is_heard(now, w)); if h0 && !h1 { lost += 1 }; if !h0 && h1 { found += 1 } }
+        let quiet: u64 = 0
+        for s in fresh { if words_in(src.words, s) is .None { quiet += 1 } }
+        if lost > 0 { titles.push("Removed ${count(lost, "word", "words")}") }
+        if quiet > 0 && (lost == 0 || b.max_pause != a.max_pause) { titles.push("Removed ${count(quiet, "silent section", "silent sections")}") }
+        if found > 0 { titles.push("Restored ${count(found, "word", "words")}") } else if fresh.is_empty() { titles.push("Restored ${count(back.len(), "section", "sections")}") }
+        if titles.is_empty() { titles.push("Trimmed the video") }
+        let (d0, d1) = (total(was), total(now))
+        row(mut rows, "Duration", tenths(d0), tenths(d1))
+        if d0 > d1 { rows.push(Row { name: "Removed", to: tenths(d0 - d1) }) } else if d1 > d0 { rows.push(Row { name: "Added back", to: tenths(d1 - d0) }) }
+        at = .Some(if fresh.is_empty() { back[0].a } else { fresh[0].a })
+    }
+    if a.splits != b.splits { titles.push(if b.splits.len() > a.splits.len() { "Split the clip" } else { "Joined the clip" }) }
+
+    // Captions.
+    if a.style.show != b.style.show {
+        titles.push(if b.style.show { "Captions on" } else { "Captions off" })
+        if b.style.show { rows.push(Row { name: "Captions", to: "${lines_of(cues(b, src.words, now)).len()}" }) }
+    }
+    let shared = style_rows(a.style, b.style)
+    if !shared.is_empty() {
+        titles.push("Captions updated")
+        for r in shared { rows.push(r.clone()) }
+    }
+    if a.looks != b.looks && shared.is_empty() {
+        // One caption changed on its own.
+        let own: u64 = 0
+        for l in b.looks {
+            let old = a.look_of(l.word, l.word)
+            if old == l.style { continue }
+            own += 1
+            if own == 1 { for r in style_rows(old, l.style) { rows.push(r.clone()) }; if l.word < src.words.len() { at = .Some(src.words[l.word].s) } }
+        }
+        titles.push(if own == 1 { "Caption updated" } else if own > 1 { "${count(own, "caption", "captions")} updated" } else { "Captions share one style again" })
+    }
+    let fixed = [f.clone() for f in b.fixes if !a.fixes.contains(f)]
+    let unfixed = [f.clone() for f in a.fixes if !b.fixes.any({ g => g.word == f.word })]
+    if !fixed.is_empty() || !unfixed.is_empty() {
+        titles.push("Corrected ${count(fixed.len() + unfixed.len(), "word", "words")}")
+        for k in 0..std.num.min(fixed.len(), 3) { let f = fixed[k]; if f.word < src.words.len() { rows.push(Row { name: "Text", from: a.text_of(src.words, f.word), to: if f.text.is_empty() { "hidden" } else { f.text.clone() } }); if at is .None { at = .Some(src.words[f.word].s) } } }
+    }
+
+    // Framing.
+    let added = [z for z in b.zooms if !a.zooms.contains(z)]
+    if a.zooms != b.zooms {
+        if added.is_empty() { titles.push("Removed ${count(std.num.max(a.zooms.len(), b.zooms.len()) - std.num.min(a.zooms.len(), b.zooms.len()), "zoom", "zooms")}") } else {
+            titles.push(if added.len() == 1 { "Zoom set" } else { "${added.len()} zooms set" })
+            for k in 0..std.num.min(added.len(), 3) { let z = added[k]; rows.push(Row { name: "At ${tenths(to_out(now, z.a))}", to: "${percent(z.scale)} for ${tenths(z.b - z.a)}" }) }
+            if at is .None { at = .Some(added[0].a) }
+        }
+    }
+    if a.zooms_off != b.zooms_off { titles.push(if b.zooms_off { "Effects hidden" } else { "Effects shown" }) }
+    if a.aspect != b.aspect || a.fit != b.fit {
+        titles.push("Frame changed")
+        row(mut rows, "Shape", shape_name(a.aspect), shape_name(b.aspect))
+        row(mut rows, "Picture", if a.fit { "Fit" } else { "Fill" }, if b.fit { "Fit" } else { "Fill" })
+    } else if a.frame_x != b.frame_x || a.frame_y != b.frame_y { titles.push("Frame moved"); row(mut rows, "Across", percent(a.frame_x), percent(b.frame_x)); row(mut rows, "Down", percent(a.frame_y), percent(b.frame_y)) }
+    if a.titles != b.titles {
+        let new = [t.clone() for t in b.titles if !a.titles.contains(t)]
+        let gone = [t.clone() for t in a.titles if !b.titles.contains(t)]
+        let about = if new.is_empty() { gone.clone() } else { new.clone() }
+        let grew = b.titles.len() > a.titles.len()
+        let what = if about.len() == 1 { kind_label(about[0].kind) } else if about.any({ t => is_piece(t) }) { "${about.len()} motion pieces" } else { "${about.len()} titles" }
+        titles.push("$what ${if b.titles.len() < a.titles.len() { "removed" } else if grew { "added" } else { "updated" }}")
+        for t in b.titles { if !a.titles.contains(t) {
+            for o in a.titles { if o.a == t.a && o.text == t.text { for r in style_rows(o.style, t.style) { rows.push(r.clone()) }; if o.quiet != t.quiet { rows.push(Row { name: "Sound", from: if o.quiet { "Off" } else { "On" }, to: if t.quiet { "Off" } else { "On" } }) } } }
+            rows.push(Row { name: kind_label(t.kind), to: on_one_line(t.text) }); if at is .None { at = .Some(t.a) }
+        } }
+    }
+
+    // Sound.
+    if a.muted != b.muted || a.volume != b.volume { titles.push("Sound changed"); row(mut rows, "Volume", if a.muted { "Muted" } else { percent(a.volume) }, if b.muted { "Muted" } else { percent(b.volume) }) }
+    if a.sounds_off != b.sounds_off { titles.push(if b.sounds_off { "Motion sounds off" } else { "Motion sounds on" }) } else if a.sounds != b.sounds { titles.push("Motion sounds changed") }
+    if a.sounds != b.sounds { row(mut rows, "Motion sounds", percent(a.sounds), percent(b.sounds)) }
+    let (was, now) = (if a.voice_only { a.noise ?? 1.0 } else { 0.0 }, if b.voice_only { b.noise ?? 1.0 } else { 0.0 })
+    if a.voice_only != b.voice_only { titles.push(if b.voice_only { "Noise removed" } else { "Noise removal off" }) } else if was != now { titles.push("Noise removal changed") }
+    if was != now { row(mut rows, "Noise removal", if a.voice_only { percent(was) } else { "Off" }, if b.voice_only { percent(now) } else { "Off" }) }
+    if a.no_rumble != b.no_rumble { titles.push(if b.no_rumble { "Low rumble cut" } else { "Low rumble back" }) }
+    if a.even != b.even { titles.push(if b.even { "Loudness evened out" } else { "Loudness as recorded" }) } else if b.even && a.loud_at != b.loud_at { titles.push("Loudness changed") }
+    if a.even != b.even || (b.even && a.loud_at != b.loud_at) { row(mut rows, "Loudness", loud_text(a), loud_text(b)) }
+    if a.music != b.music {
+        titles.push(if b.music is .None { "Music removed" } else if a.music is .None { "Music added" } else { "Music changed" })
+        if b.music is .Some(m) { rows.push(Row { name: "Song", to: stem(m.path) }); rows.push(Row { name: "Music volume", from: if a.music is .Some(o) { if o.volume != m.volume { percent(o.volume) } else { "" } } else { "" }, to: if m.muted { "Muted" } else { percent(m.volume) } }) }
+    }
+
+    if titles.is_empty() { titles.push("Silence settings changed") }
+    let title = if titles.len() == 1 { titles[0].clone() } else if titles.len() == 2 { "${titles[0]}, ${lower(titles[1][0..1].clone())}${titles[1][1..titles[1].len()].clone()}" } else { "${titles.len()} changes" }
+    if titles.len() > 2 {
+        let list: Vec<Row> = []
+        for t in titles { list.push(Row { name: t.clone(), to: "" }) }
+        for r in rows { if list.len() < 10 { list.push(r.clone()) } }
+        rows = move list
+    }
+    .Some(Card { title, rows, at, cuts: cut })
+}

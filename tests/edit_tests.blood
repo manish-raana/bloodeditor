@@ -1,0 +1,178 @@
+/// What requests do to the edit: relative changes, grounding, silence cutting and undo.
+namespace bloodeditor
+
+priv fn one(p: Plan, ask: str) -> Plan {
+    let ops: Vec<Op> = match quick(ask, false) { .Some(.Ops { ops }) => ops, _ => [] }
+    assert !ops.is_empty()
+    let (n, bad) = applied(p, ops, source())
+    assert bad.is_empty()
+    n
+}
+
+test "the acceptance sequence changes only what was asked" {
+    let p0 = Plan {}
+    let p1 = one(p0, "Remove silence.")
+    assert total(segments(p1, talk(), loud(talk()), 6.0)) < 3.0
+    let p2 = one(p1, "Make all captions white")
+    assert p2.style.color == "#FFFFFF" && p2.style.highlight == "#FFFFFF"
+    let p3 = one(p2, "increase the caption size by 15%")
+    assert p3.style.size > 0.0862 && p3.style.size < 0.0863
+    let p4 = one(p3, "move captions lower")
+    assert near(p4.style.y, 0.81)
+    assert CaptionStyle { y: p3.style.y, ..p4.style.clone() } == p3.style
+    assert Plan { style: p1.style.clone(), ..p4.clone() } == p1
+}
+
+test "bigger and lower are always worked out from the current style" {
+    let p = Plan { style: CaptionStyle { size: 0.05, y: 0.5, color: "#FF3B4E" } }
+    assert near(one(p, "make the captions slightly bigger").style.size, 0.055)
+    assert near(one(p, "make captions bigger").style.size, 0.06)
+    assert near(one(p, "make the captions much bigger").style.size, 0.07)
+    assert one(p, "captions slightly lower please").style.y > 0.5299 && one(p, "captions a bit lower").style.y < 0.5301
+    assert one(p, "make captions bigger").style.color == "#FF3B4E"
+}
+
+test "a request with a word that isn't understood goes to the assistant" {
+    for ask in ["make the captions bigger when she laughs", "remove the silence after the intro", "make it bigger", "zoom in", "cut the boring bits", "white", "make captions 60"] { assert quick(ask, false) is .None }
+    assert quick("make this bigger", true) == .Some(.Ops { ops: [Op { op: "caption_style", scope: .Some("selected"), size_step: .Some("bigger") }] })
+    assert quick("undo that", false) == .Some(.Undo)
+}
+
+test "a selected caption changes alone, and changes to all keep its difference" {
+    let src = Source { picked: .Some((2, 4)), ..source() }
+    let (p, bad) = applied(Plan {}, [Op { op: "caption_style", scope: .Some("selected"), size_step: .Some("bigger") }], src)
+    assert bad.is_empty() && p.style == CaptionStyle {} && near(p.look_of(2, 4).size, 0.09) && near(p.look_of(0, 1).size, 0.075)
+    let (q, _) = applied(p, [Op { op: "caption_style", color: .Some("#ff0000") }], src)
+    assert q.look_of(2, 4).color == "#FF0000" && q.look_of(0, 1).color == "#FF0000" && near(q.look_of(2, 4).size, 0.09)
+    let (r, _) = applied(q, [Op { op: "match_captions" }], src)
+    assert r.looks.is_empty() && near(r.style.size, 0.09)
+}
+
+test "times nobody gave are refused" {
+    let made_up = [Op { op: "cut", start: .Some(1.0), end: .Some(2.0) }]
+    let (p, bad) = applied(Plan {}, made_up, Source { timed: false, ..source() })
+    assert p == Plan {} && bad.len() == 1
+    let (q, fine) = applied(Plan {}, made_up, source())
+    assert fine.is_empty() && q.cuts == [Span { a: 1.0, b: 2.0 }]
+    assert names_time("cut the first 5 seconds") && names_time("start at 0:12") && !names_time("cut the boring bits") && !names_time("make captions 15% bigger")
+}
+
+test "a pause is cut and brought back by its number" {
+    let src = source()
+    let ps = src.pauses(Plan {})
+    assert ps.len() == 3 && near(ps[1].a, 1.5) && near(ps[1].b, 3.0)
+    let (p, _) = applied(Plan {}, [Op { op: "cut", pause: .Some(1) }], src)
+    assert near(total(segments(p, src.words, src.env, 6.0)), 4.5)
+    let (q, _) = applied(p, [Op { op: "restore", pause: .Some(1) }], src)
+    assert near(total(segments(q, src.words, src.env, 6.0)), 6.0)
+    let (_, bad) = applied(Plan {}, [Op { op: "cut", pause: .Some(9) }], src)
+    assert bad.len() == 1
+}
+
+test "a quietly spoken word survives silence cutting" {
+    let w: Vec<Word> = [Word { s: 0.5, e: 1.0, t: "Loud" }, Word { s: 2.0, e: 2.5, t: "quiet" }, Word { s: 4.0, e: 4.5, t: "loud" }]
+    let env = Vec.filled<f32>(300, -70.0)
+    for i in 25..50 { env[i] = -20.0 }
+    for i in 100..125 { env[i] = -58.0 }
+    for i in 200..225 { env[i] = -20.0 }
+    for level in ["gentle", "balanced", "aggressive"] {
+        let (p, _) = applied(Plan {}, [Op { op: "silence", level: .Some(level.clone()) }], Source { words: w.clone(), env: env.clone(), dur: 6.0 })
+        let s = segments(p, w, env, 6.0)
+        assert s.any({ g => g.a <= 2.0 && g.b >= 2.5 })
+        assert total(s) < 4.5
+    }
+}
+
+test "a stretched word doesn't hide the pause after it, and a soft start is kept" {
+    // The recogniser says "Hello" lasts until the next word, and hears "see" 0.15 s before it is loud.
+    let w = [Word { s: 0.5, e: 2.9, t: "Hello" }, Word { s: 2.9, e: 3.4, t: "see" }]
+    let env = Vec.filled<f32>(250, -70.0)
+    for i in 25..45 { env[i] = -20.0 }
+    for i in 152..170 { env[i] = -20.0 }
+    let s = segments(Plan { max_pause: 0.4, pad_before: 0.05 }, w, env, 5.0)
+    assert s.len() == 2 && s[0].b < 1.1 && s[1].a < 2.9 && s[1].a > 2.8
+}
+
+test "no strength of silence cutting ever leaves out a spoken word" (seed: u64, mut random: std.Tape) {
+    let words: Vec<Word> = []
+    let env = Vec.filled<f32>(1000, -65.0)
+    let t: f64 = 0.3
+    while t < 18.0 {
+        let long = 0.12 + random.pick(6).to_f64() / 10.0
+        words.push(Word { s: t, e: t + long, t: "word" })
+        let level = if random.pick(5) == 0 { -57.0f32 } else { -22.0f32 }
+        for i in (t / HOP).to_u64()..((t + std.num.min(long, 0.5)) / HOP).to_u64() { env[i] = level }
+        t += long + random.pick(12).to_f64() / 10.0
+    }
+    for level in ["gentle", "balanced", "aggressive"] {
+        let (p, _) = applied(Plan {}, [Op { op: "silence", level: .Some(level.clone()) }], Source { words: words.clone(), env: env.clone(), dur: 20.0 })
+        let s = segments(p, words, env, 20.0)
+        for w in words { assert s.any({ g => g.a <= w.s + 0.001 && g.b >= std.num.min(w.e, w.s + 0.4) - 0.021 }) }
+    }
+}
+
+test "undo and redo walk back through versions and keep them all" {
+    let s = Session.new("/a.mp4", 6.0, 10.0, 10.0)
+    let _ = s.add(Plan { max_pause: 0.4 }, "one")
+    let _ = s.add(Plan { max_pause: 0.5 }, "two")
+    assert s.undo() && s.current == 1 && s.undo() && s.current == 0 && !s.undo()
+    assert s.redo() && s.current == 1
+    let _ = s.add(Plan { max_pause: 0.6 }, "three")
+    assert s.versions.len() == 4 && !s.redo() && s.undo() && s.current == 1
+    // Going to a version from the history can be undone too.
+    s.go(3)
+    assert s.current == 3 && s.undo() && s.current == 1
+}
+
+test "a project saved before undo existed opens and steps back" {
+    let s = std.json.decode<Session>(r#"{"path":"/a.mp4","duration":6.0,"versions":[{"plan":{},"label":"Original"},{"plan":{"max_pause":0.4,"style":{"y":0.9}},"label":"Cut silences","from":0}],"current":1,"chat":[{"mine":false,"text":"Done","version":1}]}"#)?
+    assert s.plan().style.size == 0.075 && s.plan().pad_after == 0.12 && s.plan().style.y == 0.9
+    assert s.undo() && s.current == 0
+}
+
+test "the summary shows the real numbers and only what changed" {
+    let src = source()
+    let (p, _) = applied(Plan {}, [Op { op: "silence", level: .Some("balanced") }], src)
+    let .Some(c) = changed(Plan {}, p, src) else { assert false; return }
+    assert c.title == "Removed 3 silent sections" && c.cuts
+    assert c.rows[0] == Row { name: "Duration", from: "6.0s", to: "2.8s" }
+    let (q, _) = applied(p, [Op { op: "caption_style", size_scale: .Some(1.15), move_step: .Some("lower") }], src)
+    let .Some(d) = changed(p, q, src) else { assert false; return }
+    assert d.title == "Captions updated" && !d.cuts
+    assert d.rows == [Row { name: "Size", from: "81", to: "93" }, Row { name: "Position", from: "74%", to: "81%" }]
+    assert changed(q, q, src) is .None
+}
+
+priv fn spoken_as(t: str) -> Vec<Word> { let ws = t.split(" "); [Word { s: i.to_f64(), e: i.to_f64() + 0.8, t: ws[i].clone() } for i in 0..ws.len()] }
+
+test "fillers and repeats are found, and meant doubles are left alone" {
+    assert fillers(spoken_as("Um, I think uh this works")) == [0u64, 3]
+    assert repeats(spoken_as("I think I think we can can go")) == [(0u64, 1u64), (5u64, 5u64)]
+    assert repeats(spoken_as("he had had that that idea")).is_empty()
+}
+
+test "clips, gaps and restoring agree" {
+    let src = source()
+    let (p, _) = applied(Plan {}, [Op { op: "silence", level: .Some("balanced") }], src)
+    let s = segments(p, src.words, src.env, 6.0)
+    let gs = gaps(s, 6.0)
+    assert clips(s, []).len() == s.len() && gs.len() == s.len() + 1
+    p.restore(Span { a: gs[1].a, b: gs[1].b }, src.words)
+    let t = segments(p, src.words, src.env, 6.0)
+    assert t.len() == s.len() - 1 && near(total(t) - total(s), gs[1].b - gs[1].a)
+    assert clips(t, [2.0]).len() == t.len() + 1
+}
+
+test "captions don't leave one word behind, and corrected text keeps its timing" {
+    let w = [Word { s: i.to_f64() * 0.3, e: i.to_f64() * 0.3 + 0.28, t: "w$i" } for i in 0..5u64]
+    let s = [Seg { a: 0.0, b: 3.0 }]
+    let gs = groups(Plan {}, w, s)
+    assert gs.len() == 2 && gs[0].len() == 3 && gs[1].len() == 2
+    let p = Plan {}
+    retext(mut p, w, gs[0], "one two")
+    let ls = lines_of(cues(p, w, s))
+    assert ls[0].text == "one two" && ls[1].text == "w3 w4" && ls[0].a == 0.0
+    retext(mut p, w, gs[1], "a b c d")
+    assert lines_of(cues(p, w, s))[1].text == "a b c d"
+    assert srt(p, w, s).starts_with("1\n00:00:00,000 --> 00:00:0")
+}

@@ -1,0 +1,203 @@
+/// Motion pieces: what is asked for, where it goes, and that it edits like any other title.
+namespace bloodeditor
+
+priv fn piece(name: str, text: str, from: u64, to: u64) -> Op { Op { op: "motion", name: .Some(name.clone()), text: .Some(text.clone()), from: .Some(from), to: .Some(to) } }
+
+test "a piece stands for its words and stays long enough to read" {
+    let src = source()
+    let (p, bad) = applied(Plan {}, [piece("behind", "hello", 0, 0)], src)
+    assert bad.is_empty() && p.titles.len() == 1
+    let t = p.titles[0].clone()
+    assert t.kind == "behind" && t.text == "hello" && t.style.upper && near(t.a, 0.5) && near(t.b - t.a, 1.2)
+    // Asked for near the end, it starts early enough to still have its time.
+    let (q, _) = applied(Plan {}, [piece("count", "3x\nfaster", 4, 4)], src)
+    assert near(q.titles[0].b - q.titles[0].a, 1.8) && q.titles[0].b <= 6.0
+}
+
+test "what can't be drawn well is refused with a reason" {
+    let src = source()
+    for (name, text) in [("count", "a lot\nof money"), ("list", "Only a heading"), ("behind", "far too long a sentence"), ("list", "a\nb\nc\nd\ne\nf\ng"), ("spin", "hello"), ("behind", " "), ("", "hello")] {
+        let (p, bad) = applied(Plan {}, [piece(name, text, 0, 1)], src)
+        assert p == Plan {} && bad.len() == 1
+    }
+    let (_, bad) = applied(Plan {}, [piece("behind", "hi", 3, 99)], src)
+    assert bad.len() == 1
+}
+
+test "list items come in when they are said, and wrong times are dropped" {
+    let src = source()
+    let ask = Op { at: .Some([1, 3]), ..piece("list", "Plan\nThere\nThis", 0, 4) }
+    let (p, _) = applied(Plan {}, [ask.clone()], src)
+    assert p.titles[0].marks == [0.9, 3.4]
+    let wrong: Vec<Vec<u64>> = [[1], [3, 1], [1, 99]]
+    for at in wrong {
+        let (q, bad) = applied(Plan {}, [Op { at: .Some(at.clone()), ..ask.clone() }], src)
+        assert bad.is_empty() && q.titles[0].marks.is_empty()
+    }
+}
+
+test "the end card runs to the end, whatever is cut" {
+    let src = source()
+    let (p, _) = applied(Plan {}, [Op { op: "silence", level: .Some("aggressive") }, Op { op: "motion", name: .Some("end"), text: .Some("Orma\nGet the app") }], src)
+    let segs = segments(p, src.words, src.env, src.dur)
+    let t = p.titles[0].clone()
+    assert near(to_out(segs, t.b), total(segs)) && to_out(segs, t.b) - to_out(segs, t.a) >= 1.99
+}
+
+test "pieces give way to each other and never overlap" {
+    let src = source()
+    let (p, bad) = applied(Plan {}, [piece("list", "Two\nOne\nMore", 0, 4), piece("behind", "works", 4, 4)], src)
+    assert bad.is_empty() && p.titles.len() == 2 && p.titles[0].b <= p.titles[1].a
+    // The order they were asked for in doesn't matter to the one that comes first.
+    let (q, _) = applied(Plan {}, [piece("behind", "works", 4, 4), piece("behind", "hello", 0, 1)], src)
+    assert q.titles.len() == 2
+    let sent = wire(q, src.words, segments(q, src.words, src.env, src.dur))
+    let (one, two) = (sent.split("HELLO"), sent.split("WORKS"))
+    assert one.len() == 2 && two.len() == 2 && one[0].len() < two[0].len()
+}
+
+test "a word goes behind the top of the head, and a counter keeps off the face" {
+    let face = Face { t: 1.0, x: 0.5, y: 0.45, h: 0.16 }
+    let src = Source { faces: [face], ..source() }
+    let (p, _) = applied(Plan {}, [piece("behind", "hello", 0, 1)], src)
+    assert p.titles[0].style.y < face.y - face.h * 0.9 && p.titles[0].style.y > 0.1
+    let (q, _) = applied(Plan {}, [piece("count", "20\nminutes", 0, 1)], src)
+    let y = q.titles[0].style.y
+    assert y < face.y - face.h || y > face.y + face.h * 0.7
+}
+
+test "restyling reaches every piece, and a new one matches" {
+    let src = source()
+    let (p, _) = applied(Plan {}, [Op { op: "title", text: .Some("Plain"), start: .Some(4.9), end: .Some(5.9) }, piece("behind", "hello", 0, 1), Op { op: "motion_style", highlight: .Some("#4d9bff") }], src)
+    let (q, bad) = applied(p, [piece("count", "3\nthings", 3, 3)], src)
+    assert bad.is_empty()
+    for t in q.titles { assert is_piece(t) == (t.style.highlight == "#4D9BFF") }
+    let (r, _) = applied(q, [Op { op: "clear_motion", name: .Some("count") }], src)
+    assert r.titles.len() + 1 == q.titles.len()
+    let (s, _) = applied(r, [Op { op: "clear_motion" }], src)
+    assert !s.titles.any({ t => is_piece(t) })
+    let (_, none) = applied(s, [Op { op: "motion_style", highlight: .Some("#4D9BFF") }], src)
+    assert none.len() == 1
+}
+
+test "a title becomes a piece in the window, keeps its words, and is one version each time" {
+    let a = ready()
+    step(mut a, .Seek { t: 1.0 })
+    step(mut a, .AddTitle)
+    a.typed.set("Good news")
+    step(mut a, .Typed)
+    let n = a.session.versions.len()
+    step(mut a, .Edit { c: .Kind { name: "list" }, live: false })
+    assert a.session.versions.len() == n + 1 && a.kind_now() == "list" && rows_of(a.plan.titles[0].text)[0] == "Good news"
+    assert near(to_out(a.segs, a.plan.titles[0].b) - to_out(a.segs, a.plan.titles[0].a), least_time("list", 4))
+    step(mut a, .Type)
+    assert a.typed.value == "Good news / First / Second / Third"
+    a.typed.set("Good news / It works 24/7 / It is free")
+    step(mut a, .Typed)
+    assert a.plan.titles[0].text == "Good news\nIt works 24/7\nIt is free"
+    step(mut a, .Edit { c: .Kind { name: "behind" }, live: false })
+    assert a.plan.titles[0].text == "Good news" && a.plan.titles[0].style.upper
+    step(mut a, .Edit { c: .Kind { name: "" }, live: false })
+    assert a.kind_now() == "" && a.plan.titles[0].style == title_style()
+}
+
+test "moving a list moves when its items come in" {
+    let a = ready()
+    let p = a.session.plan()
+    p.titles = [Title { a: 1.0, b: 3.5, text: "Plan\nOne\nTwo", kind: "list", marks: [1.5, 2.5], style: relay(p, "list", ["Plan"], [], 0.5625) }]
+    let _ = a.commit(move p)
+    let y = mid(a.tracks().fx)
+    drag(mut a, a.x_of(2.0), y, a.x_of(2.0) + (a.pps() * 1.0).to_f32(), y)
+    let t = a.plan.titles[0].clone()
+    assert near(t.a, 2.0) && near(t.marks[0] - t.a, 0.5) && near(t.marks[1] - t.a, 1.5)
+}
+
+test "projects saved before motion pieces still open" {
+    let old = try { std.json.decode<Title>(r#"{"a":1.0,"b":2.0,"text":"Hi","style":{}}"#)? } catch { _ => { assert false; return } }
+    assert old.kind == "" && old.marks.is_empty() && !is_piece(old)
+}
+
+test "both assistants may ask for every piece" {
+    for s in [rules()] { for (k, _) in kinds() { assert k.is_empty() || s.contains("  $k: ") } }
+    for n in ["\"motion\"", "\"motion_style\"", "\"clear_motion\"", "\"at\""] { assert STRICT.contains(n) }
+}
+
+test "a counter keeps off the face and the captions in every frame shape" {
+    // A tall clip with a face high up, as in most talking videos.
+    let face = Face { t: 1.0, x: 0.55, y: 0.35, h: 0.12 }
+    let shapes: Vec<(str, f64)> = [("", 0.5625), ("1:1", 0.5625), ("4:5", 0.5625), ("9:16", 1.7778), ("", 1.7778)]
+    for (shape, was) in shapes {
+        let src = Source { faces: [face], shape: was, ..source() }
+        let p0 = Plan { aspect: shape.clone(), frame_y: 0.35, ..Plan {} }
+        p0.style.show = true
+        let (p, bad) = applied(p0, [piece("count", "20\nminutes", 0, 1)], src)
+        assert bad.is_empty()
+        let now = p.shape(was, 1.0)
+        let f = framed(p, [face], was, now)[0]
+        let (y, half) = (p.titles[0].style.y, 1.8 * p.titles[0].style.size * std.num.min(now, 1.0))
+        let aside = std.f64.abs(p.titles[0].style.x - f.x) > 0.2
+        assert aside || y + half <= f.y - f.h * 0.5 || y - half >= f.y + f.h * 0.5
+        assert y + half <= p.style.y
+    }
+}
+
+test "faces are found again after the frame is cropped" {
+    let f = Face { t: 0.0, x: 0.5, y: 0.35, h: 0.1 }
+    let square = framed(Plan { aspect: "1:1", frame_y: 0.35, ..Plan {} }, [f], 0.5625, 1.0)[0]
+    assert near(square.y, 0.35 / 0.5625 - (0.35 - 0.28125) / 0.5625) && near(square.h, 0.1 / 0.5625) && near(square.x, 0.5)
+    let whole = framed(Plan { aspect: "1:1", fit: true, ..Plan {} }, [f], 0.5625, 1.0)[0]
+    assert near(whole.y, 0.35) && near(whole.h, 0.1) && near(whole.x, 0.5)
+    assert framed(Plan {}, [f], 0.5625, 0.5625) == [f]
+}
+
+test "lists in the properties panel don't also open over the window" {
+    for m in [Menu.Kind, Menu.Font, Menu.Anim, Menu.None] { assert !floats(m) }
+    for m in [Menu.Model, Menu.Effort, Menu.History, Menu.Aspect, Menu.Scale, Menu.Quality] { assert floats(m) }
+}
+
+priv fn sent_for(p: Plan, src: Source) -> str { wire(p, src.words, segments(p, src.words, src.env, src.dur)) }
+
+test "motion pieces make sounds unless they are turned off" {
+    let src = source()
+    let (p, _) = applied(Plan {}, [piece("behind", "hello", 0, 1), piece("count", "3\nthings", 3, 4)], src)
+    assert sent_for(p, src).contains("\"sounds\":0.5") && !sent_for(p, src).contains("\"q\":true")
+    let (off, bad) = applied(p, [Op { op: "motion_sound", on: .Some(false) }], src)
+    assert bad.is_empty() && sent_for(off, src).contains("\"sounds\":0") && !sent_for(off, src).contains("\"sounds\":0.5")
+    // One kind on its own, and asking for a volume turns them on again.
+    let (one, _) = applied(off, [Op { op: "motion_sound", name: .Some("count"), on: .Some(false) }, Op { op: "motion_sound", volume: .Some(0.3) }], src)
+    assert !one.sounds_off && one.sounds == 0.3 && one.titles.any({ t => t.kind == "count" && t.quiet }) && one.titles.any({ t => t.kind == "behind" && !t.quiet })
+    let (loud, _) = applied(p, [Op { op: "motion_sound", volume: .Some(3.0) }], src)
+    assert loud.sounds == 1.0
+    let (same, no) = applied(p, [Op { op: "motion_sound", name: .Some("list"), on: .Some(false) }], src)
+    assert same == p && no.len() == 1
+    let (_, none) = applied(Plan {}, [Op { op: "motion_sound", on: .Some(false) }], src)
+    assert none.len() == 1
+}
+
+test "a piece's sound can be turned off by hand, and says so" {
+    let a = ready()
+    step(mut a, .Seek { t: 1.0 })
+    step(mut a, .AddTitle)
+    step(mut a, .Edit { c: .Kind { name: "behind" }, live: false })
+    let was = a.session.plan()
+    step(mut a, .Edit { c: .Heard { on: false }, live: false })
+    assert a.plan.titles[0].quiet
+    step(mut a, .Edit { c: .Sounds { on: false }, live: false })
+    assert a.plan.sounds_off
+    // Turning the piece back on turns the sounds on too, or nothing would be heard.
+    step(mut a, .Edit { c: .Heard { on: true }, live: false })
+    assert !a.plan.titles[0].quiet && !a.plan.sounds_off && a.plan == was
+    step(mut a, .Edit { c: .Set { prop: .SoundsVolume, v: 0.8 }, live: false })
+    assert a.plan.sounds == 0.8 && a.value(.SoundsVolume) == 0.8 && a.plan.volume == 1.0
+}
+
+test "plain requests about sound effects are done at once" {
+    for (ask, on) in [("Turn off the sound effects", false), ("sound effects on", true)] {
+        assert quick(ask, false) == .Some(.Ops { ops: [Op { op: "motion_sound", on: .Some(on) }] })
+    }
+}
+
+test "a project saved before motion sounds opens with them on" {
+    let old = try { std.json.decode<Plan>("{}")? } catch { _ => { assert false; return } }
+    assert old.sounds == 0.5 && !old.sounds_off
+}

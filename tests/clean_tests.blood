@@ -1,0 +1,68 @@
+/// Cleaning up the speech: noise, rumble and loudness, by hand, by request and in older projects.
+namespace bloodeditor
+
+priv fn heard(p: Plan) -> str { wire(p, [], []) }
+priv fn asked(p: Plan, ops: [Op]) -> (Plan, Vec<str>) { applied(p, ops, Source { dur: 10.0 }) }
+
+test "nothing is changed about the sound until asked" {
+    let s = heard(Plan {})
+    assert s.contains("\"clean\":false") && s.contains("\"low\":false") && s.contains("\"even\":0")
+}
+
+test "noise removal starts gently, and remembers its strength" {
+    let p = Plan {}
+    p.clean(true)
+    assert p.voice_only && p.noise == .Some(USUAL_NOISE) && heard(p).contains("\"strength\":0.8")
+    p.noise = .Some(0.4)
+    p.clean(false)
+    assert heard(p).contains("\"clean\":false")
+    p.clean(true)
+    assert p.noise == .Some(0.4)
+}
+
+test "a project saved with voice only still sounds the same" {
+    let old = try { std.json.decode<Plan>("{\"voice_only\":true}")? } catch { _ => { assert false; return } }
+    assert heard(old).contains("\"clean\":true") && heard(old).contains("\"strength\":1") && !old.even && !old.no_rumble
+    old.clean(false)
+    old.clean(true)
+    assert old.noise == .Some(1.0)
+}
+
+test "each loudness has its own target" {
+    let all: Vec<(str, f64)> = [("social", -14.0), ("podcast", -16.0), ("audiobook", -19.0), ("broadcast", -23.0)]
+    for (name, at) in all {
+        let (p, bad) = asked(Plan {}, [Op { op: "loudness", name: .Some(name.clone()) }])
+        assert bad.is_empty() && p.even && p.loud_at == at && lower(loud_name(at)) == name
+    }
+    assert lufs(-14.0) == "-14 LUFS"
+    let (same, bad) = asked(Plan {}, [Op { op: "loudness", name: .Some("deafening") }])
+    assert same == Plan {} && bad.len() == 1
+    let (off, _) = asked(Plan { even: true }, [Op { op: "loudness", on: .Some(false) }])
+    assert !off.even && heard(off).contains("\"even\":0")
+}
+
+test "noise and rumble can be asked for and taken back" {
+    let (p, bad) = asked(Plan {}, [Op { op: "noise", volume: .Some(3.0) }, Op { op: "rumble" }])
+    assert bad.is_empty() && p.noise == .Some(1.0) && p.voice_only && p.no_rumble
+    let (q, _) = asked(p, [Op { op: "noise", on: .Some(false) }, Op { op: "rumble", on: .Some(false) }])
+    assert !q.voice_only && !q.no_rumble
+}
+
+test "plain requests about the sound are done at once" {
+    for (ask, first, count) in [("Remove the background noise", "noise", 1u64), ("make the volume even", "loudness", 1u64), ("cut the rumble", "rumble", 1u64), ("clean up the audio", "noise", 3u64)] {
+        let .Some(.Ops { ops }) = quick(ask, false) else { assert false; return }
+        assert ops[0].op == first && ops.len() == count
+    }
+}
+
+test "both assistants may ask for clean sound" {
+    for name in ["noise", "rumble", "loudness"] { assert STRICT.contains("\"$name\"") }
+}
+
+test "cleaning up is described in plain words" {
+    let p = Plan {}
+    p.clean(true)
+    p.even = true
+    let .Some(c) = changed(Plan {}, p, Source { dur: 10.0 }) else { assert false; return }
+    assert c.title == "Noise removed, loudness evened out"
+}

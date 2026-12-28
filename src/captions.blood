@@ -1,0 +1,192 @@
+/// Word-by-word captions for the finished video.
+namespace bloodeditor
+
+/// The words of each caption: up to `per_line` words that are spoken together. A new one starts
+/// after a sentence, a pause, or a cut that dropped words in between. A last word is never left on
+/// its own when the captions around it can share.
+pub fn groups(p: Plan, words: [Word], segs: [Seg]) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    if segs.len == 0 { return out }
+    let ix: Vec<u64> = []
+    for i in 0..words.len {
+        if p.is_removed(i) { continue }
+        if to_out(segs, words[i].e) - to_out(segs, words[i].s) < 0.02 { continue }
+        ix.push(i)
+    }
+    // By the words as they were heard, so correcting one caption never reshuffles the next.
+    // First the stretches that belong together, then even captions inside each.
+    let per = std.num.clamp(p.style.per_line, 1, 12)
+    let i: u64 = 0
+    while i < ix.len() {
+        let from = i
+        while true {
+            let t = words[ix[i]].t.clone()
+            i += 1
+            if ends_sentence(t) || i == ix.len() { break }
+            if to_out(segs, words[ix[i]].s) - to_out(segs, words[ix[i - 1]].e) > 0.5 || ix[i] != ix[i - 1] + 1 { break }
+        }
+        let n = i - from
+        let at = from
+        while at < i {
+            let left = i - at
+            // 5 words at 4 per caption read better as 3 + 2 than as 4 + 1.
+            let take = if left <= per { left } else if left == per + 1 && per > 2 { (left + 1) / 2 } else { per }
+            if take < left && take > 2 {
+                // End at a comma if there is one, and never on a word that leads into the next.
+                let better: u64 = 0
+                for k in 2..take { if words[ix[at + k - 1]].t.ends_with(",") && left - k != 1 { better = k } }
+                if better > 0 { take = better } else if leads_on(words[ix[at + take - 1]].t) && left - (take - 1) != 1 { take -= 1 }
+            }
+            out.push([ix[k] for k in at..at + take])
+            at += take
+        }
+        assert n > 0
+    }
+    out
+}
+
+/// Words that belong with the one after them.
+priv fn leads_on(t: str) -> bool {
+    match lower(t) { "a" | "an" | "the" | "to" | "of" | "and" | "or" | "but" | "my" | "your" | "our" | "his" | "her" | "their" | "i" | "in" | "on" | "at" | "for" | "with" | "is" | "um," | "um" => true, _ => false }
+}
+
+/// The captions, one entry per word lit.
+pub fn cues(p: Plan, words: [Word], segs: [Seg]) -> Vec<Cue> {
+    let out: Vec<Cue> = []
+    if !p.style.show { return out }
+    let end = total(segs)
+    let gs = groups(p, words, segs)
+    for g in 0..gs.len() {
+        let texts: Vec<str> = []
+        let at: Vec<Span> = []
+        let look = p.look_of(gs[g][0], gs[g][gs[g].len() - 1])
+        for i in gs[g] {
+            let t = p.text_of(words, i)
+            if t.is_empty() { continue }
+            texts.push(if look.upper { upper(t) } else { t })
+            at.push(Span { a: to_out(segs, words[i].s), b: to_out(segs, words[i].e) })
+        }
+        if texts.is_empty() { continue }
+        let n = at.len()
+        let next = if g + 1 < gs.len() { to_out(segs, words[gs[g + 1][0]].s) } else { end }
+        let hold = std.num.min(at[n - 1].b + 0.4, next)
+        for k in 0..n {
+            let b = if k + 1 < n { at[k + 1].a } else { std.num.max(hold, at[k].b) }
+            if b > at[k].a { out.push(Cue { a: at[k].a, b, words: texts.clone(), active: k, from: at[0].a, word: gs[g][0], last: gs[g][gs[g].len() - 1] }) }
+        }
+    }
+    out
+}
+
+/// A caption line on the timeline: when it shows and which words (first and last number) it holds.
+@derive(Eq, Show)
+pub struct Line { a: f64, b: f64, text: str, word: u64 = 0, last: u64 = 0 }
+
+/// Joins the word-by-word cues back into whole captions.
+pub fn lines_of(cs: [Cue]) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for c in cs {
+        let n = out.len()
+        if n == 0 || c.word != out[n - 1].word || c.from != out[n - 1].a { out.push(Line { a: c.a, b: c.b, text: joined(c.words), word: c.word, last: c.last }) } else { out[n - 1].b = c.b }
+    }
+    out
+}
+
+/// Upper case for the plain letters; others are left as they are.
+pub fn upper(t: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(t) { out.push_byte(if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }) }
+    out.to_str() ?? t.clone()
+}
+
+/// New text for the caption that shows words `g`: words that still match stay put, the rest are
+/// spread over what is left, so each keeps the time it was spoken at.
+pub fn retext(mut p: Plan, words: [Word], g: [u64], text: str) {
+    let new = [w.trim() for w in text.split(" ") if !w.trim().is_empty()]
+    if g.len == 0 { return }
+    // Words that stay the same at either end keep their own times; only the ones between change.
+    let old = [p.text_of(words, w) for w in g]
+    let n = new.len()
+    let head: u64 = 0
+    while head < g.len && head < n && old[head] == new[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < g.len - head && tail < n - head && old[g.len - 1 - tail] == new[n - 1 - tail] { tail += 1 }
+    let slots = g.len - head - tail
+    let left = n - head - tail
+    if slots == 0 {
+        // Only new words: they join the one before, or the one after at the start.
+        if left == 0 { return }
+        let extra = joined([new[j].clone() for j in head..head + left])
+        if head > 0 { p.fix(words, g[head - 1], "${old[head - 1]} $extra") } else { p.fix(words, g[0], "$extra ${old[0]}") }
+        return
+    }
+    for k in 0..slots {
+        let t = if k >= left { "" } else if k + 1 == slots && left > slots { joined([new[head + j].clone() for j in k..left]) } else { new[head + k].clone() }
+        p.fix(words, g[head + k], t)
+    }
+}
+
+@derive(std.Json)
+priv struct WireCue { a: f64, b: f64, w: Vec<str>, i: u64, f: f64, s: u64 }
+@derive(std.Json)
+priv struct WireTitle { a: f64, b: f64, w: Vec<str>, f: f64, s: u64, k: str, m: Vec<f64>, q: bool }
+@derive(std.Json)
+priv struct WireEdit { segs: Vec<Vec<f64>>, cues: Vec<WireCue>, titles: Vec<WireTitle>, styles: Vec<CaptionStyle>, shape: f64, fit: bool, frame: Vec<f64>, volume: f64, clean: bool, strength: f64, low: bool, even: f64, music: str, music_volume: f64, sounds: f64 }
+
+/// The edit as `be_load_edit` reads it.
+pub fn wire(p: Plan, words: [Word], segs: [Seg]) -> str {
+    let rows: Vec<Vec<f64>> = []
+    for s in segs { rows.push([s.a, s.b, s.scale, s.x, s.y]) }
+    let styles: Vec<CaptionStyle> = [p.style.clone()]
+    let cs: Vec<WireCue> = []
+    let word: Option<u64> = .None
+    let style: u64 = 0
+    let gs = groups(p, words, segs)
+    let g: u64 = 0
+    for c in cues(p, words, segs) {
+        if word != .Some(c.word) {
+            word = .Some(c.word)
+            while g < gs.len() && gs[g][0] != c.word { g += 1 }
+            let look = if g < gs.len() { p.look_of(c.word, gs[g][gs[g].len() - 1]) } else { p.style.clone() }
+            style = 0
+            if look != p.style { styles.push(look); style = styles.len() - 1 }
+        }
+        cs.push(WireCue { a: c.a, b: c.b, w: c.words.clone(), i: c.active, f: c.from, s: style })
+    }
+    // One title at a time, in order: one that starts before another ends gives way to it.
+    let ts: Vec<WireTitle> = []
+    let ordered = p.titles.clone()
+    ordered.sort_by { (x: Title, y: Title) -> Ordering => if x.a < y.a { .Less } else if x.a > y.a { .Greater } else { .Equal } }
+    for i in 0..ordered.len() {
+        let t = ordered[i]
+        if p.zooms_off { break }
+        let a = to_out(segs, t.a)
+        let b = to_out(segs, t.b)
+        if i + 1 < ordered.len() { b = std.num.min(b, to_out(segs, ordered[i + 1].a)) }
+        if b - a < 0.05 { continue }
+        styles.push(t.style.clone())
+        let said = if t.style.upper { upper(t.text) } else { t.text.clone() }
+        let w: Vec<str> = if is_piece(t) { rows_of(said) } else { [w.clone() for w in said.split(" ") if !w.is_empty()] }
+        ts.push(WireTitle { a, b, w: move w, f: a, s: styles.len() - 1, k: t.kind.clone(), m: [to_out(segs, m) for m in t.marks], q: t.quiet })
+    }
+    let path = if p.music is .Some(m) { m.path.clone() } else { "" }
+    let vol: f64 = if p.music is .Some(m) { if m.muted { 0.0 } else { m.volume } } else { 0.0 }
+    std.json.encode(WireEdit { segs: move rows, cues: move cs, titles: move ts, styles: move styles, shape: match p.aspect { "" => 0.0, _ => p.shape(1.0, 1.0) }, fit: p.fit, frame: [p.frame_x, p.frame_y], volume: if p.muted { 0.0 } else { p.volume }, clean: p.voice_only, strength: p.noise ?? 1.0, low: p.no_rumble, even: if p.even { p.loud_at } else { 0.0 }, music: path, music_volume: vol, sounds: if p.sounds_off { 0.0 } else { p.sounds } })
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+priv fn stamp(t: f64) -> str {
+    let ms = (std.num.max(t, 0.0) * 1000.0 + 0.5).to_u64()
+    let r = ms % 1000
+    "${two(ms / 3600000)}:${two(ms / 60000 % 60)}:${two(ms / 1000 % 60)},${if r < 10 { "00" } else if r < 100 { "0" } else { "" }}$r"
+}
+
+/// The captions as a subtitle file.
+pub fn srt(p: Plan, words: [Word], segs: [Seg]) -> str {
+    let shown = p.clone()
+    shown.style.show = true
+    let out = std.bytes.Bytes.new()
+    let ls = lines_of(cues(shown, words, segs))
+    for i in 0..ls.len() { out.push_str("${i + 1}\n${stamp(ls[i].a)} --> ${stamp(ls[i].b)}\n${ls[i].text}\n\n") }
+    out.to_str() ?? ""
+}

@@ -1,0 +1,388 @@
+/// The changes the assistant can ask for. It never touches the video: it sends a list of these, each
+/// is checked here against the clip, and the result is a new version. Sizes and positions can be
+/// asked for in steps ("bigger", "lower"), which are worked out from the current style here, so the
+/// same words always do the same thing.
+namespace bloodeditor
+
+@derive(std.Json, Eq, Show)
+pub struct Op {
+    op: str
+    from: Option<u64> = .None
+    to: Option<u64> = .None
+    /// A pause from the numbered list the assistant was given.
+    pause: Option<u64> = .None
+    start: Option<f64> = .None
+    end: Option<f64> = .None
+    /// `all` or `selected`; captions only.
+    scope: Option<str> = .None
+    level: Option<str> = .None
+    seconds: Option<f64> = .None
+    before: Option<f64> = .None
+    after: Option<f64> = .None
+    threshold: Option<f64> = .None
+    scale: Option<f64> = .None
+    x: Option<f64> = .None
+    y: Option<f64> = .None
+    size: Option<f64> = .None
+    size_scale: Option<f64> = .None
+    size_step: Option<str> = .None
+    move_step: Option<str> = .None
+    words_per_line: Option<u64> = .None
+    max_lines: Option<u64> = .None
+    show: Option<bool> = .None
+    on: Option<bool> = .None
+    uppercase: Option<bool> = .None
+    color: Option<str> = .None
+    highlight: Option<str> = .None
+    background: Option<f64> = .None
+    background_color: Option<str> = .None
+    outline: Option<f64> = .None
+    shadow: Option<f64> = .None
+    font: Option<str> = .None
+    weight: Option<u64> = .None
+    align: Option<str> = .None
+    letter_spacing: Option<f64> = .None
+    line_spacing: Option<f64> = .None
+    animation: Option<str> = .None
+    name: Option<str> = .None
+    text: Option<str> = .None
+    volume: Option<f64> = .None
+    /// For a list: the word each item is said at.
+    at: Option<Vec<u64>> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Answer { reply: str = "", ops: Vec<Op> = [] }
+
+@derive(Eq, Show)
+pub struct BadOp { why: str }
+
+/// What a change is checked against: the clip itself, what the user has selected (first and last word
+/// number), and whether the request itself named a time.
+pub struct Source {
+    words: Vec<Word> = []
+    env: Vec<f32> = []
+    dur: f64 = 0.0
+    faces: Vec<Face> = []
+    picked: Option<(u64, u64)> = .None
+    /// The selected stretch of clip, when it isn't words.
+    stretch: Option<Span> = .None
+    /// The selected title, by when it starts in the clip.
+    title: Option<f64> = .None
+    timed: bool = false
+    /// The clip's width over its height.
+    shape: f64 = 0.5625
+}
+
+/// The pauses the assistant may name, longest-lasting first in time order.
+pub const PAUSE_LEAST: f64 = 0.35
+pub fn Source.pauses(s: Source, p: Plan) -> Vec<Span> { pauses(s.env, s.dur, p.threshold, PAUSE_LEAST) }
+
+/// Whether a request says when: "the first 5 seconds", "from 0:10".
+pub fn names_time(ask: str) -> bool {
+    let t = lower(ask)
+    let number = false
+    for b in std.bytes.of_str(t) { if b >= 48u8 && b <= 57u8 { number = true } }
+    for w in t.split(" ") { match bare(w) { "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight" | "nine" | "ten" | "half" | "few" => { number = true }, _ => {} } }
+    number && (t.contains("sec") || t.contains("minute") || t.contains(":") || t.contains(" min"))
+}
+
+priv fn finite(v: Option<f64>, lo: f64, hi: f64, name: str) -> f64 fails { BadOp } {
+    let .Some(n) = v else { fail BadOp { why: "$name is missing" } }
+    if !std.f64.is_finite(n) { fail BadOp { why: "$name is not a number" } }
+    std.num.clamp(n, lo, hi)
+}
+
+priv fn word_range(o: Op, count: u64) -> (u64, u64) fails { BadOp } {
+    let .Some(a) = o.from else { fail BadOp { why: "it didn't say which words" } }
+    let b = o.to ?? a
+    if a > b || b >= count { fail BadOp { why: "words $a to $b don't exist" } }
+    (a, b)
+}
+
+/// The stretch of clip a change is about: a numbered pause, words, the selection, or times the user
+/// gave. Times nobody gave are refused.
+priv fn stretch(p: Plan, o: Op, src: Source) -> Span fails { BadOp } {
+    if o.pause is .Some(n) {
+        let ps = src.pauses(p)
+        if n >= ps.len() { fail BadOp { why: "pause $n doesn't exist" } }
+        return ps[n]
+    }
+    if o.from is .Some(_) {
+        let (a, b) = word_range(o, src.words.len())?
+        return Span { a: src.words[a].s, b: src.words[b].e }
+    }
+    if o.start is .Some(_) || o.end is .Some(_) {
+        if !src.timed { fail BadOp { why: "I need you to say when, or to select the part" } }
+        let s = Span { a: finite(o.start, 0.0, src.dur, "start")?, b: finite(o.end, 0.0, src.dur, "end")? }
+        if s.b <= s.a { fail BadOp { why: "the end must come after the start" } }
+        return s
+    }
+    if src.stretch is .Some(s) { return s }
+    if src.picked is .Some((a, b)) { if b < src.words.len() { return Span { a: src.words[a].s, b: src.words[b].e } } }
+    fail BadOp { why: "I need to know which part. Select it, or say its words" }
+}
+
+/// `st` with only the asked-for properties changed. Steps and scales start from what `st` has now.
+pub fn restyled(st: CaptionStyle, o: Op) -> CaptionStyle fails { BadOp } {
+    let s = st.clone()
+    if o.name is .Some(n) {
+        let hit = false
+        for pr in presets() { if lower(pr.name) == lower(n) { hit = true; s = CaptionStyle { show: st.show, upper: st.upper, ..pr.style.clone() } } }
+        if !hit { fail BadOp { why: "there is no caption style called $n" } }
+    }
+    for c in [o.color.clone(), o.highlight.clone(), o.background_color.clone()] {
+        if c is .Some(v) { if !is_hex(v) { fail BadOp { why: "colours look like #FFFFFF" } } }
+    }
+    let size = s.size
+    if o.size is .Some(_) { size = finite(o.size, 0.01, 400.0, "size")?; if size > 1.0 { size = size / 1080.0 } }
+    if o.size_scale is .Some(_) { size = size * finite(o.size_scale, 0.2, 5.0, "size")? }
+    if o.size_step is .Some(w) {
+        let .Some(k) = size_step(w) else { fail BadOp { why: "I don't know the size step $w" } }
+        size = size * k
+    }
+    s.size = std.num.clamp(size, 0.025, 0.24)
+    if o.y is .Some(_) { s.y = finite(o.y, 0.0, 1.0, "y")? }
+    if o.x is .Some(_) { s.x = finite(o.x, 0.0, 1.0, "x")? }
+    if o.move_step is .Some(w) {
+        let .Some((dx, dy)) = move_step(w) else { fail BadOp { why: "I don't know the move $w" } }
+        s.x += dx
+        s.y += dy
+    }
+    s.x = std.num.clamp(s.x, 0.05, 0.95)
+    s.y = std.num.clamp(s.y, 0.05, 0.95)
+    if o.show is .Some(v) { s.show = v }
+    if o.uppercase is .Some(v) { s.upper = v }
+    if o.words_per_line is .Some(v) { s.per_line = std.num.clamp(v, 1, 12) }
+    if o.max_lines is .Some(v) { s.lines = std.num.clamp(v, 1, 4) }
+    if o.color is .Some(v) { s.color = upper(v) }
+    if o.highlight is .Some(v) { s.highlight = upper(v) }
+    if o.background is .Some(_) { s.back = finite(o.background, 0.0, 1.0, "background")? }
+    if o.background_color is .Some(v) { s.back_color = upper(v); if s.back <= 0.0 { s.back = 0.8 } }
+    if o.outline is .Some(_) { s.outline = finite(o.outline, 0.0, 0.4, "outline")? }
+    if o.shadow is .Some(_) { s.shadow = finite(o.shadow, 0.0, 1.0, "shadow")? }
+    if o.letter_spacing is .Some(_) { s.spacing = finite(o.letter_spacing, -0.1, 0.5, "letter spacing")? }
+    if o.line_spacing is .Some(_) { s.leading = finite(o.line_spacing, 0.8, 2.0, "line spacing")? }
+    if o.weight is .Some(v) { s.weight = std.num.clamp(v, 100, 900) }
+    if o.align is .Some(v) { match v { "left" | "center" | "right" => { s.align = v.clone() }, _ => fail BadOp { why: "captions line up left, center or right" } } }
+    if o.font is .Some(v) {
+        let hit = false
+        for f in fonts() { if lower(f) == lower(v) { hit = true; s.font = if f == "SF Rounded" { "" } else { f.clone() } } }
+        if !hit { fail BadOp { why: "the font $v isn't available here" } }
+    }
+    if o.animation is .Some(v) {
+        if !anims().any({ a => a.0 == v }) { fail BadOp { why: "there is no caption animation called $v" } }
+        s.anim = v.clone()
+    }
+    s
+}
+
+/// Where the speaker's face is around `t`, for framing. A guess a little above the middle otherwise.
+pub fn face_at(faces: [Face], t: f64) -> (f64, f64) {
+    let best: Option<Face> = .None
+    for f in faces {
+        let d = std.num.max(f.t - t, t - f.t)
+        if best is .Some(b) { if d < std.num.max(b.t - t, t - b.t) { best = .Some(f) } } else { best = .Some(f) }
+    }
+    if best is .Some(f) { (f.x, f.y) } else { (0.5, 0.4) }
+}
+
+/// The middle of all the faces seen, for cropping the whole video to another shape.
+pub fn usual_face(faces: [Face]) -> (f64, f64) {
+    if faces.len == 0 { return (0.5, 0.5) }
+    let xs = [f.x for f in faces]
+    let ys = [f.y for f in faces]
+    xs.sort_by { (p: f64, q: f64) -> Ordering => if p < q { .Less } else if p > q { .Greater } else { .Equal } }
+    ys.sort_by { (p: f64, q: f64) -> Ordering => if p < q { .Less } else if p > q { .Greater } else { .Equal } }
+    (xs[xs.len() / 2], ys[ys.len() / 2])
+}
+
+/// Applies one change to `p`, or fails; the caller keeps the old plan then.
+pub fn apply(mut p: Plan, o: Op, src: Source) fails { BadOp } {
+    let count = src.words.len()
+    match o.op {
+        "remove_words" => { let (a, b) = word_range(o, count)?; p.holds = minus(p.holds, [Span { a: src.words[a].s, b: src.words[b].e }]); p.remove_words(a, b) }
+        "keep_words" => {
+            let (a, b) = word_range(o, count)?
+            p.keep_words(a, b)
+            p.cuts = minus(p.cuts, [Span { a: src.words[a].s, b: src.words[b].e }])
+        }
+        "keep_only" => {
+            let (a, b) = word_range(o, count)?
+            if a > 0 { p.remove_words(0, a - 1) }
+            if b + 1 < count { p.remove_words(b + 1, count - 1) }
+        }
+        "remove_fillers" => {
+            let fs = fillers(src.words)
+            if fs.is_empty() { fail BadOp { why: "there are no filler words in this clip" } }
+            for i in fs { p.remove_words(i, i) }
+        }
+        "remove_repeats" => {
+            let rs = repeats(src.words)
+            if rs.is_empty() { fail BadOp { why: "nothing is said twice in a row in this clip" } }
+            for (a, b) in rs { p.remove_words(a, b) }
+        }
+        "silence" => {
+            if o.level is .Some(n) {
+                let .Some((m, b, a)) = silence_level(n) else { fail BadOp { why: "silence cutting is gentle, balanced, aggressive or off" } }
+                p.max_pause = m; p.pad_before = b; p.pad_after = a
+            }
+            if o.seconds is .Some(_) { let n = finite(o.seconds, 0.0, 10.0, "seconds")?; p.max_pause = if n <= 0.0 { 0.0 } else { std.num.max(n, 0.15) } }
+            if o.before is .Some(_) { p.pad_before = finite(o.before, 0.0, 1.0, "before")? }
+            if o.after is .Some(_) { p.pad_after = finite(o.after, 0.0, 1.0, "after")? }
+            if o.threshold is .Some(_) { p.threshold = finite(o.threshold, 0.05, 0.7, "threshold")? }
+        }
+        "cut" => p.cut(stretch(p, o, src)?)
+        "restore" => p.restore(stretch(p, o, src)?, src.words)
+        "zoom" => {
+            let s = stretch(p, o, src)?
+            let scale = finite(.Some(o.scale ?? 1.2), 1.0, 3.0, "scale")?
+            let (fx, fy) = face_at(src.faces, (s.a + s.b) / 2.0)
+            p.zoom(Zoom { a: s.a, b: s.b, scale, x: finite(.Some(o.x ?? fx), 0.0, 1.0, "x")?, y: finite(.Some(o.y ?? fy), 0.0, 1.0, "y")? })
+            p.zooms_off = false
+        }
+        "clear_zooms" => { p.zooms = [] }
+        "caption_text" => {
+            let (a, _) = word_range(Op { to: .None, ..o.clone() }, count)?
+            let .Some(t) = o.text else { fail BadOp { why: "the new text is missing" } }
+            let text = t.trim()
+            if text.is_empty() || text.len() > 200 { fail BadOp { why: "a word's text must be 1 to 200 characters" } }
+            p.fix(src.words, a, text)
+        }
+        "caption_style" => {
+            let one = if o.scope == .Some("selected") { true } else { false }
+            if one && src.title is .Some(_) {
+                let ts: Vec<Title> = []
+                for t in p.titles { ts.push(if src.title == .Some(t.a) { Title { style: restyled(t.style, o)?, ..t.clone() } } else { t.clone() }) }
+                p.titles = move ts
+            } else if one {
+                let .Some((a, b)) = src.picked else { fail BadOp { why: "no caption is selected" } }
+                p.set_look(a, b, .Some(restyled(p.look_of(a, b), o)?))
+            } else {
+                // Captions with a look of their own change by the same amount.
+                let looks: Vec<Look> = []
+                for l in p.looks { looks.push(Look { word: l.word, style: restyled(l.style, o)? }) }
+                p.style = restyled(p.style, o)?
+                p.looks = [l.clone() for l in looks if l.style != p.style]
+            }
+        }
+        "match_captions" => {
+            let .Some((a, b)) = src.picked else { fail BadOp { why: "no caption is selected" } }
+            p.style = p.look_of(a, b)
+            p.looks = []
+        }
+        "aspect" => {
+            let .Some(n) = o.name else { fail BadOp { why: "the shape is missing" } }
+            match n { "9:16" | "16:9" | "1:1" | "4:5" => { p.aspect = n.clone() }, "original" => { p.aspect = "" }, _ => fail BadOp { why: "I can make 9:16, 16:9, 1:1, 4:5 or the original shape" } }
+            if o.on is .Some(v) { p.fit = v }
+            let (x, y) = usual_face(src.faces)
+            p.frame_x = x
+            p.frame_y = y
+        }
+        "frame" => {
+            if o.x is .Some(_) { p.frame_x = finite(o.x, 0.0, 1.0, "x")? }
+            if o.y is .Some(_) { p.frame_y = finite(o.y, 0.0, 1.0, "y")? }
+            if o.on is .Some(v) { p.fit = v }
+        }
+        "title" => {
+            let .Some(t) = o.text else { fail BadOp { why: "the title's words are missing" } }
+            let text = t.trim()
+            if text.is_empty() || text.len() > 200 { fail BadOp { why: "a title must be 1 to 200 characters" } }
+            let s = if o.from is .Some(_) || src.stretch is .Some(_) || (src.timed && o.start is .Some(_)) { stretch(p, o, src)? } else { opening(p, src, std.num.clamp(o.seconds ?? 2.5, 0.5, 10.0)) }
+            let look = title_style()
+            for x in p.titles { if x.a < s.b && x.b > s.a && !is_piece(x) { look = x.style.clone() } }
+            make_room(mut p, s)
+            p.titles.push(Title { a: s.a, b: s.b, text, style: look })
+            p.zooms_off = false
+        }
+        "clear_titles" => { p.titles = [t.clone() for t in p.titles if is_piece(t)] }
+        "motion" => {
+            let .Some(n) = o.name else { fail BadOp { why: "the kind of motion piece is missing" } }
+            if n.is_empty() || !kinds().any({ k => k.0 == n }) { fail BadOp { why: "there is no motion piece called $n" } }
+            let .Some(t) = o.text else { fail BadOp { why: "the words are missing" } }
+            let rows = checked_rows(n, t)?
+            let segs = segments(p, src.words, src.env, src.dur)
+            let end = total(segs)
+            let least = std.num.min(least_time(n, rows.len()), end)
+            let s = if o.from is .Some(_) || src.stretch is .Some(_) || (src.timed && o.start is .Some(_)) { stretch(p, o, src)? }
+                else if n == "end" { Span { a: to_source(segs, std.num.max(end - std.num.clamp(o.seconds ?? 2.6, 2.0, 6.0), 0.0)), b: to_source(segs, end - 0.001) } }
+                else { opening(p, src, std.num.clamp(o.seconds ?? least, least, 10.0)) }
+            // Long enough to read, and until the last item has been up for a moment.
+            let (t0, t1) = (to_out(segs, s.a), to_out(segs, s.b))
+            if t1 - t0 < 0.01 && t0 <= 0.0 { fail BadOp { why: "that part isn't in the video any more" } }
+            let marks: Vec<f64> = []
+            if n == "list" { if o.at is .Some(ws) { if ws.len() + 1 == rows.len() {
+                for w in ws { if w < count { if src.words[w].s >= s.a - 0.05 && (marks.is_empty() || src.words[w].s > marks[marks.len() - 1]) { marks.push(src.words[w].s) } } }
+                if marks.len() + 1 != rows.len() { marks = [] }
+            } } }
+            if !marks.is_empty() { t1 = std.num.max(t1, to_out(segs, marks[marks.len() - 1]) + 1.2) }
+            t1 = std.num.min(std.num.max(t1, t0 + least), end)
+            t0 = std.num.max(std.num.min(t0, t1 - least), 0.0)
+            // One that follows soon after keeps its own start.
+            for x in p.titles { let at = to_out(segs, x.a); if at > t0 + 1.0 && at < t1 && at >= to_out(segs, s.b) - 0.05 { t1 = at } }
+            let span = Span { a: to_source(segs, t0), b: to_source(segs, std.num.max(t1 - 0.001, 0.0)) }
+            let shape = p.shape(src.shape, 1.0)
+            let look = restyled(relay(p, n, rows, framed(p, seen(src.faces, span), src.shape, shape), shape), Op { name: .None, text: .None, ..o.clone() })?
+            make_room(mut p, span)
+            p.titles.push(Title { a: span.a, b: span.b, text: joined_by(rows, "\n"), style: look, kind: n.clone(), marks: move marks })
+            p.zooms_off = false
+        }
+        "motion_style" => {
+            if !p.titles.any({ t => is_piece(t) }) { fail BadOp { why: "there are no motion pieces yet" } }
+            let ts: Vec<Title> = []
+            for t in p.titles { ts.push(if is_piece(t) { Title { style: restyled(t.style, Op { name: .None, ..o.clone() })?, ..t.clone() } } else { t.clone() }) }
+            p.titles = move ts
+        }
+        "clear_motion" => { let only = o.name ?? ""; p.titles = [t.clone() for t in p.titles if !is_piece(t) || (!only.is_empty() && t.kind != only)] }
+        "motion_sound" => {
+            let only = o.name ?? ""
+            if !p.titles.any({ t => is_piece(t) && (only.is_empty() || t.kind == only) }) { fail BadOp { why: if only.is_empty() { "there are no motion pieces yet" } else { "there is no ${lower(kind_label(only))} in the video" } } }
+            if o.volume is .Some(_) { p.sounds = finite(o.volume, 0.0, 1.0, "volume")?; p.sounds_off = false }
+            if o.on is .Some(v) {
+                if only.is_empty() { p.sounds_off = !v } else {
+                    p.titles = [if t.kind == only { Title { quiet: !v, ..t.clone() } } else { t.clone() } for t in p.titles]
+                    if v { p.sounds_off = false }
+                }
+            }
+        }
+        "sound" => {
+            if o.volume is .Some(_) { p.volume = finite(o.volume, 0.0, 2.0, "volume")?; p.muted = false }
+            if o.on is .Some(v) { p.muted = !v }
+        }
+        "noise" => {
+            p.clean(o.on ?? true)
+            if o.volume is .Some(_) { p.noise = .Some(finite(o.volume, 0.0, 1.0, "strength")?) }
+        }
+        "voice_only" => { p.clean(o.on ?? true); if p.voice_only { p.noise = .Some(1.0) } }
+        "rumble" => { p.no_rumble = o.on ?? true }
+        "loudness" => {
+            let name = o.name ?? ""
+            if !name.is_empty() { let .Some(at) = loud_for(name) else { fail BadOp { why: "there is no loudness called $name" } }; p.loud_at = at }
+            p.even = o.on ?? true
+        }
+        "music" => {
+            let .Some(m) = p.music else { fail BadOp { why: "there is no music yet. Add a song with the plus button" } }
+            p.music = if o.on == .Some(false) { .None } else { .Some(Music { volume: if o.volume is .Some(_) { finite(o.volume, 0.0, 1.0, "volume")? } else { m.volume }, ..m.clone() }) }
+        }
+        _ => fail BadOp { why: "${o.op} isn't something I can do" }
+    }
+}
+
+pub fn title_style() -> CaptionStyle { CaptionStyle { size: 0.11, y: 0.42, weight: 800, outline: 0.0, shadow: 0.8, font: "SF Pro", anim: "fade", per_line: 12, lines: 3, leading: 1.08, highlight: "#FFFFFF" } }
+
+/// The first `secs` seconds of the finished video, in the clip.
+priv fn opening(p: Plan, src: Source, long: f64) -> Span {
+    let segs = segments(p, src.words, src.env, src.dur)
+    Span { a: to_source(segs, 0.0), b: to_source(segs, std.num.min(long, total(segs) - 0.01)) }
+}
+
+/// A new plan with every valid change, and what was wrong with the others.
+pub fn applied(p: Plan, ops: [Op], src: Source) -> (Plan, Vec<str>) {
+    let next = p.clone()
+    let bad: Vec<str> = []
+    for o in ops {
+        let trial = next.clone()
+        try { apply(mut trial, o, src)?; next = move trial } catch { BadOp { why } => bad.push(why) }
+    }
+    (next, bad)
+}

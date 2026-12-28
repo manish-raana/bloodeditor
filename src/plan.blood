@@ -1,0 +1,186 @@
+/// The edit plan: everything a version of a video is made of. Times are seconds in the source clip,
+/// so a plan never depends on the order its changes were made in. Every field has a default, so
+/// projects saved by older versions still open.
+namespace bloodeditor
+
+/// One spoken word, `s` to `e` in the source clip.
+@derive(std.Json, Eq, Show)
+pub struct Word { s: f64, e: f64, t: str }
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Span { a: f64, b: f64 }
+
+/// A face seen at `t` in the clip: its centre and height, as shares of the frame.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Face { t: f64, x: f64, y: f64, h: f64 }
+
+/// A punch-in over part of the source clip. `x` and `y` (0..1 from the top left) stay in view.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Zoom { a: f64, b: f64, scale: f64, x: f64, y: f64 }
+
+@derive(std.Json, Eq, Show)
+pub struct Fix { word: u64, text: str }
+
+/// How captions look. `size` is a fraction of the frame's short side and `outline`, `spacing` and
+/// `leading` are fractions of `size`; `x` and `y` are the centre, 0..1 from the top left.
+@derive(std.Json, Eq, Show)
+pub struct CaptionStyle {
+    show: bool = true
+    x: f64 = 0.5
+    y: f64 = 0.74
+    size: f64 = 0.075
+    color: str = "#FFFFFF"
+    highlight: str = "#FFD84D"
+    per_line: u64 = 4
+    lines: u64 = 2
+    upper: bool = false
+    /// A font family, or empty for the system's rounded one.
+    font: str = ""
+    weight: u64 = 800
+    outline: f64 = 0.16
+    shadow: f64 = 0.5
+    /// How solid the box behind the words is; 0 is no box.
+    back: f64 = 0.0
+    back_color: str = "#000000"
+    align: str = "center"
+    leading: f64 = 1.18
+    spacing: f64 = 0.0
+    /// `none`, `highlight`, `fill`, `word`, `pop` or `fade`.
+    anim: str = "highlight"
+}
+
+/// The style of just the caption that has word `word` in it.
+@derive(std.Json, Eq, Show)
+pub struct Look { word: u64, style: CaptionStyle }
+
+/// Words put over the video that nobody said. With a `kind` it is a motion piece (motion.blood);
+/// `marks` are when each item of a list comes in, and `quiet` leaves out its sound.
+@derive(std.Json, Eq, Show)
+pub struct Title { a: f64, b: f64, text: str, style: CaptionStyle, kind: str = "", marks: Vec<f64> = [], quiet: bool = false }
+
+/// A song under the whole video.
+@derive(std.Json, Eq, Show)
+pub struct Music { path: str, volume: f64 = 0.2, muted: bool = false }
+
+@derive(std.Json, Eq, Show)
+pub struct Plan {
+    /// Silences longer than this many seconds are cut. Zero keeps every silence.
+    max_pause: f64 = 0.0
+    /// The quiet kept before a sound and after it, and how far up from the clip's quietest moment to
+    /// its loudest still counts as silence.
+    pad_before: f64 = 0.08
+    pad_after: f64 = 0.12
+    threshold: f64 = 0.3
+    /// Word numbers that are cut out, sorted.
+    removed: Vec<u64> = []
+    /// Extra stretches to cut, and stretches that must stay whatever else says.
+    cuts: Vec<Span> = []
+    holds: Vec<Span> = []
+    /// Where the user split a clip in two.
+    splits: Vec<f64> = []
+    zooms: Vec<Zoom> = []
+    /// Hides the zooms and titles without losing them.
+    zooms_off: bool = false
+    fixes: Vec<Fix> = []
+    style: CaptionStyle = CaptionStyle {}
+    looks: Vec<Look> = []
+    titles: Vec<Title> = []
+    /// `9:16`, `16:9`, `1:1`, `4:5`, or empty for the clip's own shape. `fit` shows the whole
+    /// picture with bars; otherwise it is cropped around `frame_x`, `frame_y`.
+    aspect: str = ""
+    fit: bool = false
+    frame_x: f64 = 0.5
+    frame_y: f64 = 0.5
+    volume: f64 = 1.0
+    muted: bool = false
+    /// Take out what is behind the voice, and how much of it: 1, or nothing in older projects, is all.
+    voice_only: bool = false
+    noise: Option<f64> = .None
+    /// Take out low rumble: wind, traffic, a bumped microphone.
+    no_rumble: bool = false
+    /// Bring the speech to one even loudness, `loud_at` in LUFS.
+    even: bool = false
+    loud_at: f64 = -14.0
+    music: Option<Music> = .None
+    /// How loud motion pieces are; 1 is as loud as the speech.
+    sounds: f64 = 0.5
+    sounds_off: bool = false
+}
+
+/// One piece of the source clip in the finished video.
+@derive(Copy, Eq, Show)
+pub struct Seg { a: f64, b: f64, scale: f64 = 1.0, x: f64 = 0.5, y: f64 = 0.5 }
+
+/// One caption on screen from `a` to `b` in the finished video, with word `active` lit. The caption
+/// it belongs to starts at `from` and its first word is number `word`.
+@derive(Eq, Show)
+pub struct Cue { a: f64, b: f64, words: Vec<str>, active: u64, from: f64 = 0.0, word: u64 = 0, last: u64 = 0 }
+
+pub fn Plan.is_removed(p: Plan, word: u64) -> bool { p.removed.contains(word) }
+
+pub fn Plan.remove_words(mut p: Plan, from: u64, to: u64) {
+    for i in from..=to { if !p.removed.contains(i) { p.removed.push(i) } }
+    p.removed.sort()
+}
+
+pub fn Plan.keep_words(mut p: Plan, from: u64, to: u64) {
+    p.removed = [i for i in p.removed if i < from || i > to]
+}
+
+/// Cuts a stretch of the clip, whatever protected it before.
+pub fn Plan.cut(mut p: Plan, s: Span) {
+    p.holds = minus(p.holds, [s])
+    p.cuts.push(s)
+    p.cuts = merged(p.cuts.clone())
+}
+
+/// Brings a stretch of the clip back, whatever cut it: a silence, removed words or a cut by hand.
+pub fn Plan.restore(mut p: Plan, s: Span, words: [Word]) {
+    p.cuts = minus(p.cuts, [s])
+    p.removed = [i for i in p.removed if i >= words.len || (words[i].s + words[i].e) / 2.0 < s.a || (words[i].s + words[i].e) / 2.0 > s.b]
+    p.holds.push(s)
+    p.holds = merged(p.holds.clone())
+}
+
+/// The words shown for word `i`: the corrected text if there is one. Empty means it isn't shown.
+pub fn Plan.text_of(p: Plan, words: [Word], i: u64) -> str {
+    for f in p.fixes { if f.word == i { return f.text.clone() } }
+    words[i].t.clone()
+}
+
+pub fn Plan.fix(mut p: Plan, words: [Word], i: u64, text: str) {
+    p.fixes = [f.clone() for f in p.fixes if f.word != i]
+    if text != words[i].t { p.fixes.push(Fix { word: i, text: text.clone() }) }
+}
+
+/// The style of the caption that shows words `from` to `to`.
+pub fn Plan.look_of(p: Plan, from: u64, to: u64) -> CaptionStyle {
+    for l in p.looks { if l.word >= from && l.word <= to { return l.style.clone() } }
+    p.style.clone()
+}
+
+/// Gives one caption its own style, or hands it back to the shared one.
+pub fn Plan.set_look(mut p: Plan, from: u64, to: u64, style: Option<CaptionStyle>) {
+    p.looks = [l.clone() for l in p.looks if l.word < from || l.word > to]
+    if style is .Some(s) { if s != p.style { p.looks.push(Look { word: from, style: s.clone() }) } }
+}
+
+/// Zooms never overlap: a new one replaces what it covers. A scale of 1 only clears.
+pub fn Plan.zoom(mut p: Plan, z: Zoom) {
+    let left: Vec<Zoom> = []
+    for o in p.zooms {
+        for part in minus([Span { a: o.a, b: o.b }], [Span { a: z.a, b: z.b }]) { if part.b - part.a > 0.05 { left.push(Zoom { a: part.a, b: part.b, ..o }) } }
+    }
+    p.zooms = move left
+    if z.scale > 1.0 { p.zooms.push(z) }
+}
+
+/// Width over height of the finished video, for a clip of `w` by `h`.
+pub fn Plan.shape(p: Plan, w: f64, h: f64) -> f64 {
+    match p.aspect { "9:16" => 9.0 / 16.0, "16:9" => 16.0 / 9.0, "1:1" => 1.0, "4:5" => 0.8, _ => if h > 0.0 { w / h } else { 1.0 } }
+}
+
+/// Whether two plans keep the same pieces of clip with the same framing.
+pub fn same_cuts(a: Plan, b: Plan) -> bool {
+    a.max_pause == b.max_pause && a.pad_before == b.pad_before && a.pad_after == b.pad_after && a.threshold == b.threshold && a.removed == b.removed && a.cuts == b.cuts && a.holds == b.holds && a.zooms == b.zooms && a.zooms_off == b.zooms_off
+}

@@ -1,0 +1,130 @@
+/// The transcript: every word with its moment. Picking words picks that part of the video, so they
+/// can be cut, brought back, corrected or zoomed into.
+namespace bloodeditor
+
+fn transcript(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
+    v.col("transcript", ui.Box { gap: 0.0, pad: ui.Insets { left: 1.0, top: PANEL_TABS_H }, ..ui.Box.fixed(w + 1.0, h) }) { mut v =>
+        let .Some(words) = a.session.words else { v.col("wait", ui.Box { pad: ui.Insets.all(18.0) }) { mut v => waiting(mut v, "hearing", "Listening to your video") }; return }
+        if words.is_empty() { v.col("none", ui.Box { pad: ui.Insets.all(18.0) }) { mut v => v.text_box("text", "I couldn't hear any speech in this video, so there is no transcript.", .Fill, .Hug, ink(mut v, 13.0, DIM)) }; return }
+        v.row("search", ui.Box { gap: 2.0, align: .Center, pad: ui.Insets { left: 12.0, right: 8.0 }, ..ui.Box.fixed(w, 40.0) }) { mut v =>
+            v.text_field("find", "Search the transcript", a.look, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: field_style(mut v, a.look.value.is_empty(), 12.0) }, { move change => .Look { change } })
+            if !a.look.value.trim().is_empty() {
+                over_by(mut v, "g", 4.0)
+                small(mut v, "count", if a.hits.is_empty() { "None" } else { "${a.hit_at + 1} of ${a.hits.len()}" }, 11.5, DIM)
+                tool_of(mut v, "prev", "chevron.up", "Previous match", 24.0, 10.0, false, !a.hits.is_empty(), .NextMatch { on: false })
+                tool_of(mut v, "next", "chevron.down", "Next match", 24.0, 10.0, false, !a.hits.is_empty(), .NextMatch { on: true })
+            }
+        }
+        let Loose { fillers, repeats, pauses } = a.loose
+        v.row("clean", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0 }, ..ui.Box.fixed(w, 32.0) }) { mut v =>
+            small(mut v, "label", "Remove", 12.0, DIM)
+            chip(mut v, "fillers", "Fillers $fillers", a.can_edit() && fillers > 0, .Tidy { op: "remove_fillers" })
+            chip(mut v, "repeats", "Repeats $repeats", a.can_edit() && repeats > 0, .Tidy { op: "remove_repeats" })
+            chip(mut v, "pauses", "Pauses $pauses", a.can_edit() && pauses > 0, .Edit { c: .Silence { level: "balanced" }, live: false })
+        }
+        let room = a.read_room()
+        v.stack("page", ui.Box { style: v.style(ui.Style { clip_children: true, ..ui.Style.plain() }), ..ui.Box.fixed(w, room) }) { mut v =>
+            page(a, words, w, room, mut v)
+            v.rect("touch", ui.Box { style: filled_clear(mut v), ..ui.Box.fixed(w, room) })
+            v.on_input { move ev => match ev.kind {
+                .Down { button, clicks } => if button == .Left { .Send(.Read { phase: .Down { clicks }, x: ev.x - 16.0, y: ev.y, add: ev.mods.shift }) } else { .Pass }
+                .Move => if a.grab == .None { .Pass } else { .Send(.Read { phase: .Move, x: ev.x - 16.0, y: ev.y, add: false }) }
+                .Up { button: _ } | .Cancel => .Send(.Read { phase: .Up, x: ev.x - 16.0, y: ev.y, add: false })
+                .Wheel { dx: _, dy, precise: _ } => .Send(.ReadWheel { dy })
+                _ => .Pass
+            } }
+            let whole = a.read_h()
+            if whole > room + 1.0 {
+                let tall = std.num.max(room * room / whole, 28.0)
+                box_at(mut v, "bar", 0, w - 6.0, (room - tall) * std.num.clamp(a.read_y / (whole - room), 0.0, 1.0), 3.0, tall, rounded(mut v, 0x48484Eu32, 1.5))
+            }
+        }
+        if a.words_bar() { words_bar(a, w, mut v) }
+    }
+}
+
+priv fn page(a: App, words: [Word], w: f32, room: f32, mut v: ui.View<Msg>) {
+    let now = a.word_now()
+    let y: f32 = 12.0 - a.read_y
+    for n in 0..a.page_lines.len() {
+        let l = a.page_lines[n]
+        let h = l.h()
+        if y + h < 0.0 { y += h; continue }
+        if y > room { break }
+        // Lines above the top are cut off by the page, so they are drawn from its edge.
+        let top = std.num.max(y, 0.0)
+        v.col_at("line", n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 16.0, top } }) { mut v =>
+            if l.at is .Some(t) { if y + SPEAK_H > 0.0 { v.row("time-row", ui.Box { align: .End, pad: ui.Insets { left: 2.0, bottom: 2.0 }, ..ui.Box.fixed(80.0, std.num.min(SPEAK_H, y + SPEAK_H - top)) }) { mut v => v.text("time", short_clock(to_out(a.segs, t)), digits(mut v, 11.0, FAINT)) } } }
+            let start = if l.at is .Some(_) { y + SPEAK_H } else { y }
+            let high = std.num.min(LINE_H, start + LINE_H)
+            if high < 6.0 { return }
+            v.row("words", ui.Box { gap: 0.0, align: .End, h: .Fixed { pt: high } }) { mut v =>
+                for p in l.parts { match p {
+                    .Word { i } => word(a, words, i, now == .Some(i), mut v)
+                    .Pause { i } => pause(a, i, mut v)
+                } }
+            }
+        }
+        y += h
+    }
+}
+
+priv fn word(a: App, words: [Word], i: u64, now: bool, mut v: ui.View<Msg>) {
+    let gone = !is_heard(a.segs, words[i])
+    let shown = a.plan.text_of(words, i)
+    let hidden = shown.is_empty()
+    let text = if hidden { words[i].t.clone() } else { shown }
+    let w = a.word_w(words, i)
+    let picked = match a.pick {
+        .Words { from, to } => i >= from && i <= to
+        .Clips { spans } => spans.any({ s => (words[i].s + words[i].e) / 2.0 > s.a && (words[i].s + words[i].e) / 2.0 < s.b })
+        .Cut { a: from, b } => (words[i].s + words[i].e) / 2.0 > from && (words[i].s + words[i].e) / 2.0 < b
+        .Caption { word } => if a.line_with(word) is .Some(k) { i >= a.lines[k].word && i <= a.lines[k].last } else { false }
+        _ => false
+    }
+    let match_ = a.hits.contains(i)
+    let bg = if picked { tint(PICKED, 0.36) } else if now { tint(0xFFFFFFu32, 0.16) } else if match_ { tint(GOLD, 0.30) } else { ui.Color.clear() }
+    let st = v.style(ui.Style { bg: .Some(bg), radius: if picked { 0.0 } else { 4.0 }, ..ui.Style.plain() })
+    v.stack_at("w", i, ui.Box { style: st, ..ui.Box.fixed(w, 22.0) }) { mut v =>
+        v.row("t", ui.Box { align: .Center, pad: ui.Insets { left: 2.0 }, ..ui.Box.fixed(w, 22.0) }) { mut v => small(mut v, "text", text, WORDS_PT, if gone { 0x5E5E66u32 } else if hidden { FAINT } else if now || picked { 0xFFFFFFu32 } else { 0xDCDCE2u32 }) }
+        if gone { box_at(mut v, "cut", 0, 2.0, 11.0, w - 5.0, 1.0, filled(mut v, 0x77777Fu32)) }
+        else if hidden || text != words[i].t { box_at(mut v, "fixed", 0, 2.0, 20.0, w - 5.0, 1.0, filled(mut v, if hidden { FAINT } else { GOLD })) }
+    }
+}
+
+priv fn pause(a: App, i: u64, mut v: ui.View<Msg>) {
+    let s = a.pauses[i]
+    let left = to_out(a.segs, s.b) - to_out(a.segs, s.a)
+    let cut = left < (s.b - s.a) * 0.6
+    let on = match a.pick { .Cut { a: from, b } => from < s.b && b > s.a, .Clips { spans } => spans.any({ k => k.a < s.b && k.b > s.a && k.b - k.a <= s.b - s.a + 0.01 }), _ => false }
+    v.row_at("p", i, ui.Box { gap: 0.0, align: .Center, ..ui.Box.fixed(PAUSE_W + 4.0, 22.0) }) { mut v =>
+        v.stack("chip", ui.Box { style: v.style(ui.Style { bg: .Some(if on { tint(PICKED, 0.36) } else { rgb(RAISED) }), radius: 4.0, ..ui.Style.plain() }), ..ui.Box.fixed(PAUSE_W - 2.0, 18.0) }) { mut v =>
+            v.row("t", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(PAUSE_W - 2.0, 18.0) }) { mut v => v.text("text", tenths(s.b - s.a), digits(mut v, 11.0, if cut { 0x66666Eu32 } else { DIM })) }
+            if cut { box_at(mut v, "line", 0, 6.0, 8.5, PAUSE_W - 14.0, 1.0, filled(mut v, 0x77777Fu32)) }
+        }
+    }
+}
+
+/// What can be done with the picked words.
+priv fn words_bar(a: App, w: f32, mut v: ui.View<Msg>) {
+    rule_across(mut v, "bar-rule")
+    v.row("bar", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, right: 10.0 }, ..ui.Box.fixed(w, 43.0) }) { mut v =>
+        let ok = a.can_edit()
+        match a.pick {
+            .Cut { a: from, b } => { small(mut v, "what", "${tenths(b - from)} cut", 12.0, DIM); push(mut v, "push"); button_h(mut v, "restore", "Restore", .Quiet, ok, 26.0, .Restore) }
+            .Words { from, to } => {
+                let words = a.session.heard()
+                let gone = false
+                let heard = false
+                for i in from..=to { if is_heard(a.segs, words[i]) { heard = true } else { gone = true } }
+                if heard { button_h(mut v, "cut", "Cut", .Quiet, ok, 26.0, .Delete) }
+                if gone { button_h(mut v, "restore", "Restore", .Quiet, ok, 26.0, .Restore) }
+                button_h(mut v, "fix", "Fix text", .Quiet, ok, 26.0, .Type)
+                button_h(mut v, "zoom", "Zoom in", .Quiet, ok && heard, 26.0, .AddZoom)
+                push(mut v, "push")
+                small(mut v, "len", tenths(words[to].e - words[from].s), 11.5, FAINT)
+            }
+            _ => { small(mut v, "what", a.pick_text(), 12.0, DIM); push(mut v, "push"); button_h(mut v, "zoom", "Zoom in", .Quiet, ok, 26.0, .AddZoom); button_h(mut v, "cut", "Cut", .Quiet, ok, 26.0, .Delete) }
+        }
+    }
+}

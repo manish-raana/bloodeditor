@@ -1,0 +1,131 @@
+/// The native media layer (`native/media.m`).
+namespace bloodeditor
+
+pub extern service Native {
+    fn error(mut out: [u8]) -> u64 = "be_error"
+    fn program_dir(mut out: [u8]) -> u64 = "be_program_dir"
+    fn import_clip(path: [u8]) = "be_import"
+    fn import_state() -> i32 = "be_import_state"
+    fn duration() -> f64 = "be_duration"
+    fn width() -> f64 = "be_width"
+    fn height() -> f64 = "be_height"
+    fn fps() -> f64 = "be_fps"
+    fn envelope(mut out: [f32]) -> u64 = "be_envelope"
+    fn find_faces() = "be_find_faces"
+    fn faces_state() -> i32 = "be_faces_state"
+    fn faces(mut out: [f64]) -> u64 = "be_faces"
+    fn close_clip() = "be_close_clip"
+    fn quality(short: f64) = "be_quality"
+    fn load_edit(json: [u8], at: f64, preview: i32) = "be_load_edit"
+    fn edit_state() -> i32 = "be_edit_state"
+    fn edit_duration() -> f64 = "be_edit_duration"
+    fn text_box(t: f64, mut out: [f64]) -> i32 = "be_text_box"
+    fn time() -> f64 = "be_time"
+    fn playing() -> i32 = "be_playing"
+    fn rate(speed: f64) -> i32 = "be_rate"
+    fn seek(t: f64) = "be_seek"
+    fn frame() -> u64 = "be_frame"
+    fn timeline(clips: [f64], from: f64, pps: f64, w: f64, video_h: f64, audio_h: f64, muted: i32) = "be_timeline"
+    fn strip() -> u64 = "be_strip"
+    fn wave() -> u64 = "be_wave"
+    fn strip_busy() -> i32 = "be_strip_busy"
+    fn thumb(slot: i32, path: [u8]) = "be_thumb"
+    fn sample(slot: i32, style: [u8]) = "be_sample"
+    fn thumb_ready() -> i32 = "be_thumb_ready"
+    fn thumb_take(slot: i32) -> u64 = "be_thumb_take"
+    fn title_hole(from: f64, drag_from: f64, drag_to: f64) = "be_title_hole"
+    fn is_full() -> i32 = "be_is_full"
+    fn full(on: i32) = "be_full"
+    fn still(t: f64, x: f64, y: f64, w: f64, h: f64, path: [u8]) -> i32 = "be_still"
+    fn export(edit: [u8], options: [u8], path: [u8]) -> i32 = "be_export"
+    fn export_state() -> i32 = "be_export_state"
+    fn export_progress() -> f64 = "be_export_progress"
+    fn export_info(mut out: [u8]) -> u64 = "be_export_info"
+    fn export_cancel() = "be_export_cancel"
+    fn export_reset() = "be_export_reset"
+    fn open(path: [u8]) -> i32 = "be_open"
+    fn accept_drops() -> i32 = "be_accept_drops"
+    fn drop_hover() -> i32 = "be_drop_hover"
+    fn take_drop(mut out: [u8]) -> u64 = "be_take_drop"
+    fn pump(seconds: f64) = "be_pump"
+}
+
+/// Where an import, a loaded edit or an export has got to.
+pub const WORKING: i32 = 1
+pub const DONE: i32 = 2
+pub const FAILED: i32 = 3
+pub const CANCELLED: i32 = 4
+
+priv fn text_from(buf: Vec<u8>, n: u64) -> str { std.sys.decode_utf8_lossy(buf.slice(0, n)) }
+
+pub fn media_error() -> str needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0u8)
+    let n = Native.error(mut buf)
+    text_from(buf, n)
+}
+
+pub fn program_dir() -> str needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0u8)
+    let n = Native.program_dir(mut buf)
+    text_from(buf, n)
+}
+
+/// A movie dropped on the window since the last call.
+pub fn dropped_file() -> Option<str> needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0u8)
+    let n = Native.take_drop(mut buf)
+    if n == 0 { .None } else { .Some(text_from(buf, n)) }
+}
+
+pub fn loudness() -> Vec<f32> needs { Native } {
+    let none: Vec<f32> = []
+    let n = Native.envelope(mut none)
+    let out = Vec.filled<f32>(n, 0.0)
+    let _ = Native.envelope(mut out)
+    out
+}
+
+/// The faces found since `find_faces`, or `.None` while it is still looking.
+pub fn found_faces() -> Option<Vec<Face>> needs { Native } {
+    if Native.faces_state() != DONE { return .None }
+    let none: Vec<f64> = []
+    let n = Native.faces(mut none)
+    let raw = Vec.filled<f64>(std.num.max(n, 1), 0.0)
+    let _ = Native.faces(mut raw)
+    .Some([Face { t: raw[4 * i], x: raw[4 * i + 1], y: raw[4 * i + 2], h: raw[4 * i + 3] } for i in 0..n / 4])
+}
+
+/// What the finished file really is, read back from disk.
+pub fn export_facts() -> str needs { Native } {
+    let buf = Vec.filled<u8>(256, 0u8)
+    let n = Native.export_info(mut buf)
+    text_from(buf, n)
+}
+
+/// How to write the finished video.
+@derive(std.Json, Eq, Show)
+pub struct Output {
+    preset: str = "Instagram Reels"
+    /// The short side in pixels.
+    short: f64 = 1080.0
+    /// Frames a second; 0 keeps the clip's own.
+    fps: f64 = 30.0
+    codec: str = "h264"
+    /// Picture and sound data rates, in megabits and kilobits a second.
+    mbps: f64 = 12.0
+    kbps: f64 = 192.0
+    audio: bool = true
+    captions: bool = true
+    /// Also saves the captions as a subtitle file next to the video.
+    subtitles: bool = false
+}
+
+/// Starts writing `p` to `path`. False when it couldn't start; `media_error` says why.
+pub fn start_export(p: Plan, words: [Word], segs: [Seg], o: Output, path: str) -> bool needs { Native } {
+    let shown = p.clone()
+    if !o.captions { shown.style.show = false }
+    let edit = wire(shown, words, segs)
+    let options = std.json.encode(o)
+    Native.export_reset()
+    Native.export(std.bytes.of_str(edit), std.bytes.of_str(options), std.bytes.of_str(path)) == 0
+}

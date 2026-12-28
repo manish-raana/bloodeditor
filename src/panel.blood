@@ -1,0 +1,260 @@
+/// The panel on the right: the assistant's conversation, the transcript and the properties of what
+/// is selected.
+namespace bloodeditor
+
+fn panel(a: App, mut v: ui.View<Msg>) {
+    let w = a.panel_w()
+    let h = a.body_h()
+    v.stack("panel", ui.Box { style: filled(mut v, SIDE), ..ui.Box.fixed(w, h) }) { mut v =>
+        v.row("edge-row", ui.Box.fixed(w, h)) { mut v => rule_down(mut v, "edge", h) }
+        v.decorative()
+        let inner = w - 1.0
+        v.col("tabs-area", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 1.0 } }) { mut v =>
+            v.row("tabs", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, right: 10.0 }, ..ui.Box.fixed(inner, PANEL_TABS_H - 1.0) }) { mut v =>
+                panel_tab(a, mut v, "assistant", "Assistant", .Assistant)
+                panel_tab(a, mut v, "transcript", "Transcript", .Transcript)
+                panel_tab(a, mut v, "properties", "Properties", .Properties)
+            }
+            rule_across(mut v, "rule")
+        }
+        match a.tab() {
+            .Assistant => assistant(a, inner, h, mut v)
+            .Transcript => transcript(a, inner, h, mut v)
+            .Properties => properties(a, inner, h, mut v)
+        }
+        v.rect("grow", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(tint(PICKED, 0.5)), ..ui.Style.plain() }), ..ui.Box.fixed(4.0, h) })
+        v.on_drag { ev => .Some(.PanelDrag { phase: drag_phase(ev), dx: ev.x - ev.start_x }) }
+    }
+}
+
+priv fn panel_tab(a: App, mut v: ui.View<Msg>, key: str, label: str, t: Tab) {
+    let on = a.tab() == t
+    let font = ui.Font { align: .Center, ..type_of(12.5, MEDIUM) }
+    let w = std.f32.ceil(v.measure_text(label, font)) + 20.0
+    let st = v.style(ui.Style { bg: .Some(if on { rgb(HOVER) } else { ui.Color.clear() }), hover_bg: .Some(rgb(if on { HOVER } else { RAISED })), color: .Some(rgb(if on { INK } else { DIM })), hover_color: .Some(rgb(INK)), radius: 6.0, font, pad: ui.Insets.xy(0.0, 0.0), ..ui.Style.plain() })
+    v.button_box(key, label, .Fixed { pt: w }, .Fixed { pt: 26.0 }, st, .Show { tab: t })
+    if on { v.describe(ui.SELECTED, "") }
+}
+
+// MARK: Assistant
+
+const COMPOSE_PT: f32 = 13.0
+const COMPOSE_LINE: f32 = 19.0
+
+/// `text` broken into lines no wider than `room`, as byte ranges.
+fn fold(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let stop: u64 = 0
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let end = i
+        while end < n && text.byte(end) != 32u8 { end += 1 }
+        if v.measure_text(text[from..end].clone(), font) > room && stop > from { out.push((from, stop)); from = stop }
+        // A word longer than the line is cut where it stops fitting.
+        while v.measure_text(text[from..end].clone(), font) > room {
+            let cut = from + 1
+            while cut < end && v.measure_text(text[from..cut].clone(), font) <= room { cut += 1; while cut < end && (text.byte(cut) & 0xC0u8) == 0x80u8 { cut += 1 } }
+            cut = std.num.max(cut - 1, from + 1)
+            while cut > from + 1 && (text.byte(cut) & 0xC0u8) == 0x80u8 { cut -= 1 }
+            out.push((from, cut))
+            from = cut
+        }
+        i = std.num.min(end + 1, n)
+        stop = i
+    }
+    out.push((from, n))
+    out
+}
+
+priv fn assistant(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let room = w - 24.0 - 20.0
+    let lines = fold(mut v, a.field.value, type_of(COMPOSE_PT, REGULAR), room - 2.0)
+    let words_h = std.num.clamp(lines.len(), 1, 7).to_f32() * COMPOSE_LINE + 14.0
+    let chips = (if a.pick_text().is_empty() { 0.0 } else { 30.0 }) + a.marks.len().to_f32() * 30.0
+    let compose_h = words_h + chips + 40.0 + 6.0
+    let asks = if a.can_edit() && a.field.value.is_empty() { ideas(a) } else { [] }
+    // Suggestions wrap onto as many rows as they need.
+    let rows: Vec<Vec<(str, str)>> = []
+    let x: f32 = 0.0
+    for (label, ask) in asks {
+        let cw = chip_w(mut v, label) + 6.0
+        if rows.is_empty() || x + cw > w - 18.0 { rows.push([]); x = 0.0 }
+        rows[rows.len() - 1].push((label.clone(), ask.clone()))
+        x += cw
+    }
+    let ideas_h = if rows.is_empty() { 0.0 } else { rows.len().to_f32() * 31.0 + 4.0 }
+    v.col("assistant", ui.Box { gap: 0.0, pad: ui.Insets { left: 1.0, top: PANEL_TABS_H }, ..ui.Box.fixed(w + 1.0, h) }) { mut v =>
+        v.col("log-area", ui.Box { gap: 0.0, pad: ui.Insets { bottom: 8.0 }, ..ui.Box.fixed(w, std.num.max(h - PANEL_TABS_H - compose_h - 12.0 - ideas_h, 40.0)) }) { mut v =>
+            v.scroll("log", ui.Box { gap: 14.0, pad: ui.Insets { left: 16.0, right: 14.0, top: 16.0, bottom: 14.0 }, ..ui.Box.fill() }) { mut v => log(a, w - 30.0, mut v) }
+        }
+        for k in 0..rows.len() {
+            v.row_at("ideas", k, ui.Box { h: .Fixed { pt: 31.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0 } }) { mut v => for j in 0..rows[k].len() { let (label, ask) = rows[k][j]; chip(mut v, "i$j", label, true, .Ask { text: ask.clone() }) } }
+        }
+        if ideas_h > 0.0 { drop_by(mut v, "g", 4.0) }
+        v.col("composer", ui.Box { gap: 0.0, pad: ui.Insets { left: 12.0, right: 12.0 }, ..ui.Box.fixed(w, compose_h + 12.0) }) { mut v => composer(a, lines, room, words_h, compose_h, mut v) }
+    }
+}
+
+/// Requests that make sense for this video and what is selected: what the button says and asks.
+fn ideas(a: App) -> Vec<(str, str)> {
+    match a.pick {
+        .Caption { word: _ } => return [("Make this bigger", "make this caption bigger"), ("Apply this style to all captions", "apply this style to all captions"), ("Zoom in here", "zoom in here")]
+        .Title { a: _ } => return [("Make this bigger", "make this title bigger"), ("Remove this", "remove this")]
+        .Clips { spans: _ } | .Words { from: _, to: _ } => return [("Remove this", "remove this"), ("Zoom into this part", "zoom into this part")]
+        .Cut { a: _, b: _ } => return [("Restore this", "restore this")]
+        .Song => return [("Make the music quieter", "make the music quieter"), ("Remove the music", "remove the music")]
+        _ => {}
+    }
+    let out: Vec<(str, str)> = []
+    let Loose { fillers, repeats, pauses } = a.loose
+    if pauses > 0 && a.plan.max_pause <= 0.0 { out.push(("Remove pauses", "remove pauses")) }
+    if fillers > 0 { out.push(("Remove filler words", "remove filler words")) }
+    if repeats > 0 { out.push(("Remove repeats", "remove repeats")) }
+    if !a.plan.style.show && !a.session.heard().is_empty() { out.push(("Add captions", "add captions")) }
+    if a.session.heard().is_empty() { return out }
+    if a.plan.zooms.is_empty() { out.push(("Add zooms", "Add subtle zooms on the most important moments")) }
+    if !a.plan.titles.any({ t => is_piece(t) }) { out.push(("Add motion graphics", "Add motion graphics on the moments that earn them")) }
+    if a.length > 45.0 { out.push(("30 second highlight", "Make a 30 second highlight from the best parts")) }
+    if out.len() < 3 { out.push(("Improve pacing", "Improve the pacing: cut what is slow or repeated, and keep the meaning")) }
+    out
+}
+
+priv fn log(a: App, w: f32, mut v: ui.View<Msg>) {
+    if a.session.chat.is_empty() && a.asking is .None {
+        v.col("empty", ui.Box { gap: 4.0 }) { mut v =>
+            if a.listening { waiting(mut v, "hearing", a.step) } else {
+                bold(mut v, "title", "What should change?", 15.0, INK)
+                v.text_box("text", "Describe an edit in your own words. Select a caption or clip first to talk about “this”, or point at a spot in the video.", .Fill, .Hug, ink(mut v, 13.0, DIM))
+            }
+        }
+        return
+    }
+    let n = a.session.chat.len()
+    // Long conversations show their newest part.
+    for i in (if n > 80 { n - 80 } else { 0 })..n { note(a, i, w, mut v) }
+    if a.asking is .Some(_) { waiting(mut v, "working", a.step) } else if a.listening { waiting(mut v, "hearing", a.step) }
+}
+
+priv fn note(a: App, i: u64, w: f32, mut v: ui.View<Msg>) {
+    let n = a.session.chat[i]
+    if n.mine {
+        let room = w - 48.0
+        let font = type_of(13.0, REGULAR)
+        let wide = std.num.min(std.f32.ceil(v.measure_text(n.text, font)) + 22.0, room)
+        v.row_at("mine", i, ui.Box { gap: 0.0 }) { mut v =>
+            push(mut v, "push")
+            v.col("bubble", ui.Box { w: .Fixed { pt: wide }, style: rounded(mut v, HOVER, 9.0), pad: ui.Insets { left: 11.0, right: 9.0, top: 6.0, bottom: 7.0 } }) { mut v => v.text_box("text", n.text, .Fill, .Hug, ink(mut v, 13.0, INK)) }
+        }
+        return
+    }
+    v.col_at("reply", i, ui.Box { gap: 6.0 }) { mut v =>
+        if n.card is .Some(c) { card(a, n, c, w, mut v) }
+        if !n.text.is_empty() { v.text_box("text", n.text, .Fill, .Hug, ink(mut v, 13.0, if n.card is .Some(_) { DIM } else { 0xD6D6DCu32 })) }
+    }
+}
+
+/// What a change did, in the engine's own numbers, with what can be done about it.
+priv fn card(a: App, n: Note, c: Card, w: f32, mut v: ui.View<Msg>) {
+    let ver = n.version ?? 0
+    let now = ver == a.session.current
+    v.row("title", ui.Box { gap: 6.0, align: .Center, h: .Fixed { pt: 20.0 } }) { mut v =>
+        symbol(mut v, "tick", "checkmark", 11.0, if now { GREEN } else { FAINT })
+        fitted(mut v, "text", c.title, w - 90.0, 13.0, MEDIUM, INK)
+        push(mut v, "push")
+        if c.at is .Some(t) { if a.compare is .None {
+            let out = to_out(a.segs, t)
+            let st = v.style(ui.Style { color: .Some(rgb(FAINT)), hover_color: .Some(rgb(INK)), bg: .Some(ui.Color.clear()), font: type_of(11.0, 6u8), pad: ui.Insets.xy(0.0, 0.0), ..ui.Style.plain() })
+            v.button_box("at", clock(out), .Fixed { pt: 44.0 }, .Fixed { pt: 18.0 }, st, .SeekSource { t })
+        } }
+    }
+    for k in 0..c.rows.len() {
+        let r = c.rows[k]
+        v.row_at("row", k, ui.Box { gap: 8.0, align: .Center, h: .Fixed { pt: 18.0 }, pad: ui.Insets { left: 20.0 } }) { mut v =>
+            v.row("name", ui.Box { w: .Fixed { pt: 118.0 }, h: .Fixed { pt: 18.0 }, align: .Center }) { mut v => fitted(mut v, "text", r.name, 116.0, 12.0, REGULAR, DIM) }
+            if !r.from.is_empty() { small(mut v, "from", r.from, 12.0, FAINT); small(mut v, "to-mark", "→", 11.0, FAINT) }
+            fitted(mut v, "to", r.to, w - 220.0, 12.0, MEDIUM, INK)
+        }
+    }
+    if ver >= a.session.versions.len() { return }
+    v.row("do", ui.Box { gap: 6.0, h: .Fixed { pt: 28.0 }, align: .End, pad: ui.Insets { left: 20.0 } }) { mut v =>
+        let ok = a.asking is .None
+        if a.session.versions[ver].from is .Some(was) {
+            if now { chip(mut v, "compare", if a.compare == .Some(was) { "Show the edit" } else { "Compare" }, ok, .Peek { version: .Some(was) }) }
+        }
+        if c.cuts && now && !a.gaps.is_empty() { chip(mut v, "cuts", "Review cuts", ok, .NextCut { on: true }) }
+        if now { chip(mut v, "undo", "Undo", ok, .Undo) } else { chip(mut v, "restore", "Go back to this", ok, .GoTo { version: ver }) }
+    }
+}
+
+priv fn composer(a: App, lines: [(u64, u64)], room: f32, words_h: f32, h: f32, mut v: ui.View<Msg>) {
+    let shape = v.style(ui.Style { bg: .Some(rgb(BACK)), border_w: 1.0, border: .Some(rgb(0x3A3A40u32)), radius: 9.0, ..ui.Style.plain() })
+    v.col("box", ui.Box { style: shape, gap: 0.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 3.0, bottom: 3.0 }, w: .Fill, h: .Fixed { pt: h } }) { mut v =>
+        if !a.pick_text().is_empty() { about(mut v, "about", 0, "scope", PICKED, "Editing: ${a.pick_text()}", .Escape) }
+        for i in 0..a.marks.len() { let m = a.marks[i]; about(mut v, "mark", i, if m.w > 0.0 { "rectangle.dashed" } else { "scope" }, GOLD, "${if m.w > 0.0 { "Area" } else { "Spot" }} at ${clock(m.out)}", .Unmark { i }) }
+        words_box(a, lines, room, words_h, mut v)
+        v.row("tools", ui.Box { gap: 0.0, h: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
+            tool(mut v, "attach", "plus", "Add a song", false, a.can_edit(), .PickSong)
+            tool(mut v, "point", "scope", if a.pointing { "Stop pointing" } else { "Point at something in the video" }, a.pointing, a.can_edit(), .Point)
+            opener(mut v, "model", "", model_label(a.settings.model), a.menu == .Model, true, .Open { menu: .Model })
+            opener(mut v, "effort", "", effort_label(a.settings.effort), a.menu == .Effort, true, .Open { menu: .Effort })
+            push(mut v, "push")
+            if a.asking is .Some(_) { round_button(mut v, "stop", "stop.fill", "Stop", 28.0, .Quiet, true, .Stop) } else { round_button(mut v, "go", "arrow.up", "Send", 28.0, .Main, a.can_edit() && !a.field.value.trim().is_empty(), .Send) }
+        }
+    }
+}
+
+/// What the message is about, with a way to let go of it.
+priv fn about(mut v: ui.View<Msg>, key: str, i: u64, icon: str, color: u32, text: str, move off: Msg) {
+    v.row_at(key, i, ui.Box { h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: 7.0, right: 2.0 } }) { mut v =>
+        symbol(mut v, "icon", icon, 11.0, color)
+        small(mut v, "text", text, 12.0, 0xD6D6DCu32)
+        push(mut v, "push")
+        tool_of(mut v, "off", "xmark", "Let go of this", 22.0, 9.0, false, true, off)
+    }
+}
+
+/// The message. The field itself is one line, so a longer message is drawn over it, wrapped.
+priv fn words_box(a: App, lines: [(u64, u64)], room: f32, h: f32, mut v: ui.View<Msg>) {
+    let many = lines.len > 1
+    let text = a.field.value.clone()
+    let hint = if !a.marks.is_empty() { "What should change here?" } else { "Describe your edit…" }
+    v.stack("words", ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
+        let none = ui.Color.clear()
+        let st = v.style(ui.Style { bg: .Some(none), hover_bg: .Some(none), pressed_bg: .Some(none), color: .Some(if many { none } else { rgb(if text.is_empty() { FAINT } else { INK }) }), caret_ink: .Some(if many { none } else { rgb(PICKED) }), pad: ui.Insets { left: 8.0, right: 8.0, top: 8.0, bottom: 4.0 }, font: type_of(COMPOSE_PT, REGULAR), ..ui.Style.plain() })
+        v.text_field("ask", hint, a.field, ui.FieldSpec { h: .Fixed { pt: h }, style: st }, { move change => .Field { change } })
+        if !many { return }
+        // The last seven lines, or the ones around the caret.
+        let caret = a.field.selection.caret
+        let at: u64 = 0
+        for i in 0..lines.len { if caret >= lines[i].0 { at = i } }
+        let first = if lines.len > 7 { std.num.clamp(if at > 5 { at - 5 } else { 0 }, 0, lines.len - 7) } else { 0 }
+        let (s0, s1) = (a.field.selection.start(), a.field.selection.end())
+        let font = type_of(COMPOSE_PT, REGULAR)
+        v.stack("wrapped", ui.Box.fixed(room + 16.0, h)) { mut v =>
+            for i in first..std.num.min(first + 7, lines.len) {
+                let (from, to) = lines[i]
+                let y = 7.0 + (i - first).to_f32() * COMPOSE_LINE
+                if s1 > s0 && s0 < to && s1 > from {
+                    let x0 = v.measure_text(text[from..std.num.max(s0, from)].clone(), font)
+                    let x1 = v.measure_text(text[from..std.num.min(s1, to)].clone(), font)
+                    box_at(mut v, "chosen", i, 8.0 + x0, y, x1 - x0, COMPOSE_LINE, filled_tint(mut v, PICKED, 0.35))
+                }
+                v.col_at("line", i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 8.0, top: y } }) { mut v => small(mut v, "text", text[from..to].clone(), COMPOSE_PT, INK) }
+                if i == at && s0 == s1 { box_at(mut v, "caret", 0, 8.0 + v.measure_text(text[from..std.num.clamp(caret, from, to)].clone(), font), y + 2.0, 1.5, COMPOSE_LINE - 4.0, filled(mut v, PICKED)) }
+            }
+        }
+        v.rect("place", ui.Box { style: filled_clear(mut v), ..ui.Box.fixed(room + 16.0, h) })
+        v.on_drag { ev =>
+            if !(ev.kind is .Start) { return .None }
+            let i = first + std.num.max((ev.y - ev.rect.y - 7.0) / COMPOSE_LINE, 0.0).to_u64()
+            let (from, to) = lines[std.num.min(i, lines.len - 1)]
+            let x = ev.x - ev.rect.x - 8.0
+            let k = from
+            while k < to && wide(text[from..k + 1].clone(), COMPOSE_PT) < x { k += 1; while k < to && (text.byte(k) & 0xC0u8) == 0x80u8 { k += 1 } }
+            .Some(.Caret { at: k })
+        }
+    }
+}
+fn filled_tint(mut v: ui.View<Msg>, color: u32, share: f32) -> ui.StyleId { v.style(ui.Style { bg: .Some(tint(color, share)), radius: 3.0, ..ui.Style.plain() }) }

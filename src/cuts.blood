@@ -1,0 +1,263 @@
+/// Turns a plan into the pieces of source clip that play, one after the other. The preview, the
+/// timeline, the captions and the export all use these same pieces.
+namespace bloodeditor
+
+/// Seconds between two values of the loudness envelope (`be_envelope`).
+pub const HOP: f64 = 0.02
+const SHORTEST: f64 = 0.06
+
+/// The loudness below which this clip counts as silent, or `.None` when speech doesn't stand out
+/// from the background (steady music, or no sound).
+pub fn quiet_level(env: [f32], threshold: f64) -> Option<f32> {
+    if env.len < 10 { return .None }
+    let sorted = env.to_vec()
+    sorted.sort()
+    let n = sorted.len()
+    let floor = std.num.max(sorted[n / 10], -60.0)
+    let peak = sorted[n * 95 / 100]
+    if peak - floor < 10.0 { return .None }
+    .Some(floor + (peak - floor) * std.num.clamp(threshold, 0.05, 0.8).to_f32())
+}
+
+/// Every stretch quieter than the clip's silence level that lasts longer than `least` seconds.
+pub fn pauses(env: [f32], dur: f64, threshold: f64, least: f64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let .Some(level) = quiet_level(env, threshold) else { return out }
+    let i: u64 = 0
+    while i < env.len {
+        if env[i] >= level { i += 1; continue }
+        let from = i
+        while i < env.len && env[i] < level { i += 1 }
+        let s = Span { a: from.to_f64() * HOP, b: if i == env.len { dur } else { i.to_f64() * HOP } }
+        if s.b - s.a > least { out.push(s) }
+    }
+    out
+}
+
+/// The parts of the words that a silence must not touch. The recogniser stretches a word's end over
+/// the pause after it, so only what could really be speech counts: a soft start just before the
+/// sound, and all of a word that is spoken too quietly to register as sound at all.
+priv fn spoken(words: [Word], env: [f32], level: f32) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for w in words {
+        let from = (std.num.max(w.s, 0.0) / HOP).to_u64()
+        // Not the last moment: that can already be the next word.
+        let to = std.num.min((std.num.max(w.e - HOP * 1.5, 0.0) / HOP).to_u64(), env.len)
+        let first = from
+        while first < to && env[first] < level { first += 1 }
+        let loud = first.to_f64() * HOP
+        if first >= to {
+            out.push(Span { a: w.s - 0.03, b: std.num.min(w.e, w.s + 0.2 + 0.08 * w.t.len().to_f64()) + 0.03 })
+        } else if loud - w.s > 0.0 && loud - w.s <= 0.25 { out.push(Span { a: w.s - 0.03, b: loud }) }
+    }
+    out
+}
+
+/// The silences a plan cuts, with a little room left next to the sound and no word touched.
+pub fn silences(p: Plan, words: [Word], env: [f32], dur: f64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    if p.max_pause <= 0.0 { return out }
+    let .Some(level) = quiet_level(env, p.threshold) else { return out }
+    let keep = spoken(words, env, level)
+    // Without speech the quiet moments are the gaps between beats, so only real silence goes.
+    let least = if words.len == 0 { std.num.max(p.max_pause, 1.0) } else { p.max_pause }
+    for s in pauses(env, dur, p.threshold, least) {
+        let cut = Span { a: if s.a <= 0.0 { 0.0 } else { s.a + p.pad_after }, b: if s.b >= dur { dur } else { s.b - p.pad_before } }
+        if cut.b <= cut.a { continue }
+        let near: Vec<Span> = []
+        for k in keep { if k.b > cut.a && k.a < cut.b { near.push(k) } }
+        for c in minus([cut], move near) { if c.b - c.a > SHORTEST { out.push(c) } }
+    }
+    out
+}
+
+/// The best place for a cut between `lo` and `hi`: a quiet moment, close to the word's edge at `near`.
+pub fn quiet_point(env: [f32], lo: f64, hi: f64, near: f64) -> f64 {
+    if hi <= lo { return lo }
+    let from = (std.num.max(lo, 0.0) / HOP).to_u64()
+    let to = std.num.min((hi / HOP).to_u64() + 1, env.len)
+    if from >= to { return std.num.clamp(near, lo, hi) }
+    // Being 0.1 s off the edge costs as much as being 6 dB louder.
+    let best = near
+    let best_score = std.f64.MAX
+    for i in from..to {
+        let t = std.num.clamp((i.to_f64() + 0.5) * HOP, lo, hi)
+        let off = if t > near { t - near } else { near - t }
+        let score = env[i].to_f64() + off * 60.0
+        if score < best_score { best = t; best_score = score }
+    }
+    best
+}
+
+/// The stretch of clip to cut for each run of removed words.
+pub fn word_cuts(words: [Word], removed: [u64], env: [f32], dur: f64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let i: u64 = 0
+    while i < words.len {
+        if !removed.any({ r => r == i }) { i += 1; continue }
+        let first = i
+        while i < words.len && removed.any({ r => r == i }) { i += 1 }
+        let start = words[first].s
+        let a = if first == 0 { 0.0 } else {
+            // The recogniser stretches a word's end over the pause after it, so look a little back.
+            quiet_point(env, std.num.max(words[first - 1].s + 0.05, start - 0.15), start + 0.04, start)
+        }
+        let b = if i == words.len { dur } else { quiet_point(env, std.num.max(words[i].s - 0.15, start), words[i].s + 0.04, words[i].s) }
+        if b > a { out.push(Span { a, b }) }
+    }
+    out
+}
+
+/// `spans` sorted, with the ones that touch joined.
+pub fn merged(move spans: Vec<Span>) -> Vec<Span> {
+    let xs = move spans
+    xs.sort_by { (p: Span, q: Span) -> Ordering => if p.a < q.a { .Less } else if p.a > q.a { .Greater } else { .Equal } }
+    let out: Vec<Span> = []
+    for s in xs {
+        if s.b <= s.a { continue }
+        let n = out.len()
+        if n > 0 && s.a <= out[n - 1].b { out[n - 1].b = std.num.max(out[n - 1].b, s.b) } else { out.push(s) }
+    }
+    out
+}
+
+/// `spans` without any part of `holes`.
+pub fn minus(spans: [Span], move holes: Vec<Span>) -> Vec<Span> {
+    let hs = merged(move holes)
+    let out: Vec<Span> = []
+    for s in spans {
+        let at = s.a
+        for h in hs {
+            if h.b <= at || h.a >= s.b { continue }
+            if h.a > at { out.push(Span { a: at, b: h.a }) }
+            at = h.b
+        }
+        if at < s.b { out.push(Span { a: at, b: s.b }) }
+    }
+    out
+}
+
+/// Whether `k` is only the breath of silence left between two cuts, which would show as a flash.
+priv fn is_sliver(k: Span, p: Plan, words: [Word], env: [f32]) -> bool {
+    if k.b - k.a > 0.25 || p.max_pause <= 0.0 || p.holds.any({ h => h.a < k.b && h.b > k.a }) { return false }
+    let .Some(level) = quiet_level(env, p.threshold) else { return false }
+    let from = (k.a / HOP).to_u64()
+    let to = std.num.min((k.b / HOP).to_u64(), env.len)
+    for i in from..to { if env[i] >= level { return false } }
+    for s in spoken(words, env, level) { if s.a < k.b && s.b > k.a { return false } }
+    true
+}
+
+/// The stretches of clip that stay, in order.
+pub fn kept(p: Plan, words: [Word], env: [f32], dur: f64) -> Vec<Span> {
+    let cuts = silences(p, words, env, dur)
+    for c in word_cuts(words, p.removed, env, dur) { cuts.push(c) }
+    for c in p.cuts { cuts.push(c) }
+    let gone = minus(merged(move cuts), p.holds.clone())
+    [k for k in minus([Span { a: 0.0, b: dur }], move gone) if k.b - k.a >= SHORTEST && !is_sliver(k, p, words, env)]
+}
+
+/// The finished video, in order: the kept stretches, split where the framing changes.
+pub fn segments(p: Plan, words: [Word], env: [f32], dur: f64) -> Vec<Seg> {
+    let out: Vec<Seg> = []
+    for k in kept(p, words, env, dur) {
+        let at = k.a
+        while at < k.b {
+            let next = k.b
+            let seg = Seg { a: at, b: k.b }
+            if !p.zooms_off { for z in p.zooms {
+                if z.a > at + 0.001 && z.a < next { next = z.a }
+                if at + 0.001 >= z.a && at + 0.001 < z.b {
+                    if z.b < next { next = z.b }
+                    seg.scale = z.scale; seg.x = z.x; seg.y = z.y
+                }
+            } }
+            seg.b = next
+            out.push(seg)
+            at = next
+        }
+    }
+    out
+}
+
+pub fn total(segs: [Seg]) -> f64 {
+    let t: f64 = 0.0
+    for s in segs { t += s.b - s.a }
+    t
+}
+
+/// Where source time `t` plays in the finished video. A time that was cut gives the next cut's place.
+pub fn to_out(segs: [Seg], t: f64) -> f64 {
+    let at: f64 = 0.0
+    for s in segs {
+        if t < s.a { return at }
+        if t < s.b { return at + t - s.a }
+        at += s.b - s.a
+    }
+    at
+}
+
+/// The source time shown at `t` in the finished video.
+pub fn to_source(segs: [Seg], t: f64) -> f64 {
+    let at: f64 = 0.0
+    let last: f64 = 0.0
+    for s in segs {
+        let d = s.b - s.a
+        if t < at + d { return s.a + std.num.max(t - at, 0.0) }
+        at += d
+        last = s.b
+    }
+    last
+}
+
+/// A clip on the timeline: source `a` to `b`, playing from `at`. Zooms don't break a clip; cuts and
+/// the user's own splits do.
+@derive(Copy, Eq, Show)
+pub struct Piece { a: f64, b: f64, at: f64 }
+
+pub fn clips(segs: [Seg], splits: [f64]) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let at: f64 = 0.0
+    for s in segs {
+        let n = out.len()
+        if n > 0 && s.a - out[n - 1].b < 0.0005 { out[n - 1].b = s.b } else { out.push(Piece { a: s.a, b: s.b, at }) }
+        at += s.b - s.a
+    }
+    let cut: Vec<Piece> = []
+    for c in out {
+        let rest = c
+        for x in splits {
+            if x > rest.a + 0.03 && x < rest.b - 0.03 {
+                cut.push(Piece { a: rest.a, b: x, at: rest.at })
+                rest = Piece { a: x, b: rest.b, at: rest.at + x - rest.a }
+            }
+        }
+        cut.push(rest)
+    }
+    cut
+}
+
+/// What was cut between two clips (or before the first and after the last): the source stretch and
+/// where in the finished video it used to be.
+@derive(Copy, Eq, Show)
+pub struct Gap { a: f64, b: f64, at: f64 }
+
+pub fn gaps(segs: [Seg], dur: f64) -> Vec<Gap> {
+    let out: Vec<Gap> = []
+    let end: f64 = 0.0
+    let at: f64 = 0.0
+    for s in segs {
+        if s.a - end > 0.02 { out.push(Gap { a: end, b: s.a, at }) }
+        end = s.b
+        at += s.b - s.a
+    }
+    if dur - end > 0.02 { out.push(Gap { a: end, b: dur, at }) }
+    out
+}
+
+/// Whether the middle of word `w` can still be heard.
+pub fn is_heard(segs: [Seg], w: Word) -> bool {
+    let m = (w.s + w.e) / 2.0
+    for s in segs { if m >= s.a && m < s.b { return true } }
+    false
+}
