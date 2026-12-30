@@ -107,6 +107,12 @@ priv fn caption_part(a: App, w: f32, mut v: ui.View<Msg>) {
         at += 3
     }
     style_part(a, s, w, mut v)
+    if a.pick is .Caption { word: _ } { return }
+    section(mut v, "speech", "Speech recognition")
+    let apple = a.settings.speech == "apple"
+    choices(mut v, "by", w, [("TinyASR", !apple), ("Apple", apple)], true, { i => .Speech { name: if i == 1 { "apple" } else { "" } } })
+    drop_by(mut v, "by-g", 5.0)
+    v.text_box("by-hint", if apple { "Apple's on-device model listens to the next video you open." } else { "TinyASR listens to the next video you open. Languages it doesn't know go to Apple's." }, .Fill, .Hug, ink(mut v, 11.5, FAINT))
 }
 
 priv fn preset(a: App, p: Preset, i: u64, w: f32, now: CaptionStyle, mut v: ui.View<Msg>) {

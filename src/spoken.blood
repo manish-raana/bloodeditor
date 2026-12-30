@@ -1,0 +1,135 @@
+/// Commands said while recording: "scratch that", "zoom in", "add a marker here", "stop recording".
+/// Each becomes an ordinary change to the plan, and the command itself is cut.
+namespace bloodeditor
+
+@derive(Copy, Eq, Show)
+pub enum Spoken { Scratch, ZoomIn, ZoomOut, Marker, Stop }
+
+/// A command, and the first and last word it was said with.
+@derive(Copy, Eq, Show)
+pub struct Order { what: Spoken, from: u64, to: u64 }
+
+/// A pause this long sets a command apart from the words around it.
+const APART: f64 = 0.4
+
+/// What is listened for, longer ones first. "Adam marker" is how "add a marker" is often misheard.
+priv fn phrases() -> Vec<(str, Spoken)> {
+    [
+        ("scratch that take", .Scratch), ("scratch that", .Scratch), ("scrap that", .Scratch), ("strike that", .Scratch), ("delete that take", .Scratch), ("delete that", .Scratch),
+        ("zoom back out", .ZoomOut), ("zoom out", .ZoomOut), ("zoom in here", .ZoomIn), ("zoom in", .ZoomIn),
+        ("add a marker here", .Marker), ("add a marker", .Marker), ("add marker here", .Marker), ("add marker", .Marker), ("adam marker here", .Marker), ("adam marker", .Marker),
+        ("put a marker here", .Marker), ("put a marker", .Marker), ("drop a marker here", .Marker), ("drop a marker", .Marker), ("marker here", .Marker),
+        ("stop the recording", .Stop), ("stop recording", .Stop), ("end the recording", .Stop), ("end recording", .Stop),
+    ]
+}
+
+/// The commands in `words`. One only counts when it stands on its own, so "you can stop recording
+/// from the menu" is left alone.
+pub fn orders(words: [Word]) -> Vec<Order> {
+    let known = [([w.clone() for w in p.0.split(" ")], p.1) for p in phrases()]
+    let have = [bare(w.t) for w in words]
+    let out: Vec<Order> = []
+    let i: u64 = 0
+    while i < have.len() {
+        let hit: Option<Order> = .None
+        for (want, what) in known {
+            if hit is .Some(_) || i + want.len() > have.len() { continue }
+            let same = true
+            for k in 0..want.len() { if have[i + k] != want[k] { same = false } }
+            if !same { continue }
+            let to = i + want.len() - 1
+            let before = i == 0 || ends_sentence(words[i - 1].t) || words[i].s - words[i - 1].e >= APART || (!out.is_empty() && out[out.len() - 1].to + 1 == i)
+            // "Scratch that, today I'm..." runs straight on into the next take.
+            let after = to + 1 == have.len() || ends_sentence(words[to].t) || words[to + 1].s - words[to].e >= APART || (what == .Scratch && words[to].t.ends_with(","))
+            if before && after { hit = .Some(Order { what, from: i, to }) }
+        }
+        if hit is .Some(o) { out.push(o); i = o.to + 1 } else { i += 1 }
+    }
+    out
+}
+
+/// The first word of the take that `o` throws away. `live` are the word numbers before it that are
+/// still in the video and `next` the words after it.
+priv fn take_start(words: [Word], live: [u64], next: [str]) -> u64 {
+    let n = live.len
+    // Back to the start of the last sentence, or to a long pause that isn't just a command being said.
+    let from = n - 1
+    while from > 0 {
+        let (a, b) = (live[from - 1], live[from])
+        if ends_sentence(words[a].t) || (b == a + 1 && words[b].s - words[a].e >= 1.5) { break }
+        from -= 1
+    }
+    // When the new take starts with words of the old one, only what is said again goes: "Hey everyone,"
+    // stays in front of "today I'm launching". Three words can reach back past the last sentence.
+    for k in [3u64, 2] {
+        if next.len < k || n < k { continue }
+        let j = n - k + 1
+        while j > 0 {
+            j -= 1
+            if (k == 2 && j < from) || words[live[n - 1]].e - words[live[j]].s > 30.0 { break }
+            let same = true
+            for m in 0..k { if bare(words[live[j + m]].t) != next[m] { same = false } }
+            if same { return live[j] }
+        }
+    }
+    live[from]
+}
+
+/// Carries out every command in `words` and cuts it out. Returns how many there were.
+pub fn follow(mut p: Plan, words: [Word], faces: [Face], dur: f64) -> u64 {
+    let list = orders(words)
+    if list.is_empty() { return 0 }
+    let count = words.len
+    let gone = Vec.filled<bool>(count, false)
+    for o in list { for i in o.from..=o.to { gone[i] = true } }
+    let end = count
+    for o in list { if o.what == .Stop && end == count { end = o.from } }
+    // Nothing after "stop recording" was meant.
+    for i in end..count { gone[i] = true }
+    let done: Vec<Order> = []
+    for o in list {
+        if o.from > end { break }
+        if o.what != .Scratch { done.push(o); continue }
+        let live = [i for i in 0..o.from if !gone[i]]
+        if live.is_empty() { continue }
+        let next: Vec<str> = []
+        for i in o.to + 1..count { if gone[i] || next.len() == 3 { break }; next.push(bare(words[i].t)) }
+        let first = take_start(words, live, next)
+        for i in first..o.from { gone[i] = true }
+        // What was asked for during that take goes with it.
+        done = [d for d in done if d.from < first]
+    }
+    for i in 0..count { if gone[i] { p.holds = minus(p.holds, [Span { a: words[i].s, b: words[i].e }]); p.remove_words(i, i) } }
+
+    let deep: f64 = 0.0
+    for k in 0..done.len() {
+        let o = done[k]
+        match o.what {
+            .Marker => p.mark(words[o.from].s)
+            .ZoomOut => { deep = 0.0 }
+            .ZoomIn => {
+                deep = std.num.min(deep + 0.3, 1.2)
+                let a = words[o.to].e
+                let b = if end < count { words[end].s } else { dur }
+                let shut = false
+                for d in done[k + 1..done.len()] { if !shut && (d.what == .ZoomOut || d.what == .ZoomIn) { b = words[d.from].s; shut = true } }
+                if !shut {
+                    // Nobody said "zoom out": the next sentence is what it was for.
+                    for i in o.to + 1..count { if !gone[i] && ends_sentence(words[i].t) && words[i].e - a >= 2.0 { b = std.num.min(b, words[i].e); break } }
+                }
+                let (x, y) = face_at(faces, (a + b) / 2.0)
+                if b - a > 0.2 { p.zoom(Zoom { a, b, scale: 1.0 + deep, x, y: if faces.len == 0 { 0.5 } else { y } }); p.zooms_off = false }
+                if !shut { deep = 0.0 }
+            }
+            _ => {}
+        }
+    }
+    list.len()
+}
+
+/// Puts a marker at `t` in the clip, unless there is one already.
+pub fn Plan.mark(mut p: Plan, t: f64) {
+    if p.markers.any({ m => m - t < 0.05 && t - m < 0.05 }) { return }
+    p.markers.push(t)
+    p.markers.sort_by { (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+}

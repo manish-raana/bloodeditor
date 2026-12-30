@@ -15,7 +15,7 @@ fn transcript(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
                 tool_of(mut v, "next", "chevron.down", "Next match", 24.0, 10.0, false, !a.hits.is_empty(), .NextMatch { on: true })
             }
         }
-        let Loose { fillers, repeats, pauses } = a.loose
+        let Loose { fillers, repeats, pauses, spoken: _ } = a.loose
         v.row("clean", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0 }, ..ui.Box.fixed(w, 32.0) }) { mut v =>
             small(mut v, "label", "Remove", 12.0, DIM)
             chip(mut v, "fillers", "Fillers $fillers", a.can_edit() && fillers > 0, .Tidy { op: "remove_fillers" })

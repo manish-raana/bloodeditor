@@ -89,6 +89,11 @@ pub enum Do {
     Thumb { slot: u32, path: str }
     Forget { path: str }
     CloseClip
+    /// Start the recorder, or listen for a request. Hanging up lets either finish; dropping doesn't.
+    Record
+    Talk
+    HangUp { talk: bool }
+    Drop { talk: bool }
 }
 
 pub enum Msg {
@@ -115,6 +120,11 @@ pub enum Msg {
     Faces { faces: Vec<Face> }
     Trouble { why: str }
     Dismiss
+    // Recording and the microphone.
+    Record
+    Talk
+    Told { talk: bool, t: Told }
+    Speech { name: str }
     // The window.
     Sized { w: f32, h: f32 }
     Hover { on: bool }
@@ -190,6 +200,8 @@ pub enum Msg {
     DropSong
     AddZoom
     AddTitle
+    /// Adds a marker at the playhead, or takes away the one there.
+    Marker
     Type
     Typing { change: ui.FieldChange }
     Typed
@@ -212,7 +224,7 @@ pub enum Msg {
 
 /// What could still be tidied up.
 @derive(Copy, Eq, Show)
-pub struct Loose { fillers: u64 = 0, repeats: u64 = 0, pauses: u64 = 0 }
+pub struct Loose { fillers: u64 = 0, repeats: u64 = 0, pauses: u64 = 0, spoken: u64 = 0 }
 
 pub struct App {
     page: Page = .Home
@@ -229,6 +241,13 @@ pub struct App {
     opening: Option<str> = .None
     first: Option<str> = .None
     now: u64 = 0
+    taping: Taping = .No
+    /// The clip that is opening was just recorded, and "stop recording" was said this long before its
+    /// end (0 when it wasn't).
+    taped: Option<f64> = .None
+    /// While the microphone is on: what was in the message before. `ear` is set once it hears.
+    talking: Option<str> = .None
+    ear: bool = false
 
     stage: Stage = .Empty
     session: Session = Session { path: "", duration: 0.0 }
@@ -248,6 +267,8 @@ pub struct App {
     pauses: Vec<Span> = []
     /// Filler words, repeated phrases and long pauses that are still in the video.
     loose: Loose = Loose {}
+    /// Commands said in the clip, whether or not they have been followed.
+    commands: Vec<Order> = []
     page_lines: Vec<Wrapped> = []
 
     /// Whether the shown clip's picture and filmstrip have arrived, and whether an edit is loading.
@@ -388,7 +409,9 @@ priv fn App.count_loose(a: App) -> Loose {
     for i in fillers(words) { if is_heard(a.segs, words[i]) { f += 1 } }
     for (from, _) in repeats(words) { if is_heard(a.segs, words[from]) { r += 1 } }
     for s in a.pauses { if s.b - s.a >= LONG_PAUSE && to_out(a.segs, s.b) - to_out(a.segs, s.a) > (s.b - s.a) * 0.6 { p += 1 } }
-    Loose { fillers: f, repeats: r, pauses: p }
+    let c: u64 = 0
+    for o in a.commands { if is_heard(a.segs, words[o.from]) { c += 1 } }
+    Loose { fillers: f, repeats: r, pauses: p, spoken: c }
 }
 
 /// Everything about the clip from scratch: when it opens, and when its words arrive.
@@ -396,6 +419,7 @@ fn App.reopen(mut a: App) {
     a.segs = []
     a.plan = a.session.plan()
     a.pauses = pauses(a.env, a.session.duration, a.plan.threshold, PAUSE_LEAST)
+    a.commands = orders(a.session.heard())
     a.refresh()
     a.rewrap()
 }
@@ -527,7 +551,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 priv fn is_quiet(m: Msg) -> bool {
     match m {
         .Tick | .Clock { t: _, playing: _, length: _ } | .Sized { w: _, h: _ } | .Hover { on: _ } | .Open { menu: _ } | .Heard { words: _ } | .Faces { faces: _ } | .Step { what: _ } | .Answered { answer: _ } | .ExportMoved { state: _ }
-            | .Peek { version: _ } | .Rename { version: _ } | .Naming { change: _ } | .Named | .Copy { version: _ } | .GoTo { version: _ } | .Escape | .LaneWheel { dx: _, dy: _, x: _, zoom: _ } | .ReadWheel { dy: _ } | .Settle => true
+            | .Told { talk: _, t: _ } | .Peek { version: _ } | .Rename { version: _ } | .Naming { change: _ } | .Named | .Copy { version: _ } | .GoTo { version: _ } | .Escape | .LaneWheel { dx: _, dy: _, x: _, zoom: _ } | .ReadWheel { dy: _ } | .Settle => true
         .Lane { phase, x: _, y: _, add: _ } => !(phase is .Down { clicks: _ })
         .Touch { phase, x: _, y: _, w: _, h: _, free: _ } => !(phase is .Down { clicks: _ })
         .Read { phase, x: _, y: _, add: _ } => !(phase is .Down { clicks: _ })
@@ -543,9 +567,10 @@ pub fn step(mut a: App, move msg: Msg) {
         .Tick => {}
         .PickClip => { if !a.is_busy() { a.todo.push(.PickClip) } }
         .PickSong => { if a.can_edit() { a.todo.push(.PickSong) } }
-        .Home => { a.page = .Home; a.exporting = false; a.stop_playing() }
+        .Home => { a.hush(); a.page = .Home; a.exporting = false; a.stop_playing() }
         .NewVideo => step(mut a, .Home)
         .Chosen { path } => {
+            if a.taping != .No { a.trouble = .Some("Stop recording first, then open a video."); return }
             if is_song(path) { step(mut a, .Song { path }); return }
             if a.page == .Home { a.attached = .Some(path.clone()); a.trouble = .None; a.todo.push(.Thumb { slot: ATTACHED_SLOT, path }) } else { step(mut a, .OpenClip { path }) }
         }
@@ -598,7 +623,10 @@ pub fn step(mut a: App, move msg: Msg) {
         }
         .OpenClip { path } => {
             if path == a.session.path && a.stage == .Ready { a.page = .Edit; carry_draft(mut a); a.job(.Timeline); return }
+            if a.taping != .No { a.trouble = .Some("Stop recording first, then open a video."); return }
             if a.is_busy() { a.trouble = .Some("Wait for the current job to finish, then open another video."); return }
+            a.hush()
+            a.taped = .None
             a.first = .None
             a.opening = .Some(path.clone())
             a.stage = .Opening
@@ -650,16 +678,42 @@ pub fn step(mut a: App, move msg: Msg) {
             a.session.words = .Some(move words)
             a.reopen()
             a.shelve()
+            if std.mem.take(mut a.taped) is .Some(tail) { tidy_take(mut a, tail) }
             send_first(mut a)
         }
         .Faces { faces } => { a.session.faces = .Some(move faces); a.job(.Save) }
         .Trouble { why } => {
             a.trouble = .Some(why)
+            a.taped = .None
             if a.stage == .Opening { a.opening = .None; a.first = .None; a.stage = if a.session.path.is_empty() { .Empty } else { .Ready } }
             // Everything but captions works without words, so the clip stays usable.
             if a.listening { a.listening = false; a.session.words = .Some([]); a.reopen(); send_first(mut a) }
         }
         .Dismiss => { a.trouble = .None; if a.saving is .Saved { path: _, facts: _ } { a.saving = .No } }
+
+        .Record => match a.taping {
+            .No => {
+                if a.is_busy() || a.stage == .Opening { a.trouble = .Some("Wait for the current job to finish, then record."); return }
+                step(mut a, .Home)
+                a.trouble = .None
+                a.taping = .Starting
+                a.todo.push(.Record)
+            }
+            .Starting => { a.taping = .No; a.todo.push(.Drop { talk: false }) }
+            .On { since: _, said: _ } => { a.taping = .Saving; a.todo.push(.HangUp { talk: false }) }
+            .Saving => {}
+        }
+        .Talk => {
+            if a.talking is .Some(_) { if a.ear { a.todo.push(.HangUp { talk: true }) } else { a.hush() }; return }
+            if a.taping != .No || a.stage == .Opening || (a.page == .Edit && !a.can_edit()) { return }
+            a.stop_playing()
+            if a.page == .Edit { a.alone = false; step(mut a, .Show { tab: .Assistant }) }
+            a.trouble = .None
+            a.talking = .Some(if a.page == .Home { a.draft.value.trim().clone() } else { a.field.value.trim().clone() })
+            a.todo.push(.Talk)
+        }
+        .Told { talk, t } => if talk { talked(mut a, t) } else { taped(mut a, t) }
+        .Speech { name } => { a.settings.speech = name; a.job(.SaveSettings) }
 
         .Sized { w, h } => {
             a.win_w = w
@@ -693,7 +747,8 @@ pub fn step(mut a: App, move msg: Msg) {
         .Alone { on } => { a.alone = on; a.job(.Timeline) }
         .Full { on } => { a.alone = on; a.todo.push(.Full { on }); a.job(.Timeline) }
         .Escape => {
-            if a.typing { a.typing = false } else if a.naming is .Some(_) { a.naming = .None } else if a.menu != .None { a.menu = .None; if a.compare is .Some(_) { a.compare = .None; a.refresh() } }
+            if a.talking is .Some(before) { let t = before.clone(); a.hush(); if a.page == .Home { a.draft.set(t) } else { a.field.set(t) } }
+            else if a.typing { a.typing = false } else if a.naming is .Some(_) { a.naming = .None } else if a.menu != .None { a.menu = .None; if a.compare is .Some(_) { a.compare = .None; a.refresh() } }
             else if a.exporting { a.exporting = false }
             else if a.compare is .Some(_) { a.compare = .None; a.refresh() }
             else if a.alone { if a.full { a.todo.push(.Full { on: false }) }; a.alone = false; a.job(.Timeline) }
@@ -774,7 +829,9 @@ pub fn step(mut a: App, move msg: Msg) {
         .SeekSource { t } => { a.seek(to_out(a.segs, t)); a.show_time() }
         .Skip { on } => {
             let to: f64 = if on { a.length } else { 0.0 }
-            for c in a.pieces { if on { if c.at > a.time + 0.05 && c.at < to { to = c.at } } else if c.at < a.time - 0.3 { to = c.at } }
+            let stops = [c.at for c in a.pieces]
+            for m in a.marker_times() { stops.push(m) }
+            for t in stops { if on { if t > a.time + 0.05 && t < to { to = t } } else if t < a.time - 0.3 && t > to { to = t } }
             a.seek(to)
             a.show_time()
         }
@@ -829,6 +886,12 @@ pub fn step(mut a: App, move msg: Msg) {
         .DropSong => { if a.can_edit() { let p = a.session.plan(); p.music = .None; let _ = a.commit(move p) } }
         .AddZoom => add_zoom(mut a)
         .AddTitle => add_title(mut a)
+        .Marker => {
+            if !a.can_edit() { return }
+            let p = a.session.plan()
+            if a.on_marker() { p.markers = [m for m in p.markers if !a.is_here(m)] } else { p.mark(to_source(a.segs, a.time)) }
+            let _ = a.commit(move p)
+        }
         .Type => type_over(mut a)
         .Typing { change } => { let _ = a.typed.apply_change(change) }
         .Typed => typed(mut a)
@@ -884,12 +947,71 @@ pub fn is_song(path: str) -> bool {
     false
 }
 
+// MARK: Recording and the microphone
+
+/// Turns the microphone off without using what it heard.
+fn App.hush(mut a: App) {
+    if a.talking is .None { return }
+    a.talking = .None
+    a.ear = false
+    a.todo.push(.Drop { talk: true })
+}
+
+/// What the helper said about a spoken request. The words show as they come; a pause sends them.
+priv fn talked(mut a: App, t: Told) {
+    let .Some(before) = a.talking.clone() else { return }
+    if t.on is .Some(_) { a.ear = true }
+    if t.said is .Some(said) {
+        let all = if before.is_empty() { said.clone() } else { "$before $said" }
+        if a.page == .Home { a.draft.set(all) } else { a.field.set(all) }
+    }
+    if t.error is .Some(why) { a.talking = .None; a.ear = false; a.trouble = .Some(why.clone()) }
+    if t.done is .Some(_) {
+        a.talking = .None
+        a.ear = false
+        let now = if a.page == .Home { a.draft.value.clone() } else { a.field.value.clone() }
+        if now.trim() == before { a.trouble = .Some("I didn't hear anything. Check that the right microphone is picked in System Settings, Sound.") } else if a.page == .Edit { step(mut a, .Send) }
+    }
+}
+
+/// What the helper said about a recording. A finished one opens by itself.
+priv fn taped(mut a: App, t: Told) {
+    if a.taping == .No { return }
+    if t.on is .Some(_) { a.taping = .On { since: a.now, said: "" } }
+    if t.said is .Some(said) { if a.taping is .On { since, said: _ } { a.taping = .On { since, said: said.clone() } } }
+    if t.error is .Some(why) { a.taping = .No; a.trouble = .Some(why.clone()) }
+    if t.path is .Some(path) {
+        a.taping = .No
+        step(mut a, .OpenClip { path: path.clone() })
+        if a.stage == .Opening { a.taped = .Some(t.tail ?? 0.0) }
+    }
+}
+
+/// The first edit of a new recording: what was asked for while recording is done, long pauses are
+/// cut and captions are on. It is one version, so Undo brings the whole recording back.
+priv fn tidy_take(mut a: App, tail: f64) {
+    let n = a.commands.len()
+    let ops: Vec<Op> = []
+    if n > 0 { ops.push(Op { op: "spoken" }) }
+    if !a.session.heard().is_empty() { ops.push(Op { op: "silence", level: .Some("gentle") }); ops.push(Op { op: "caption_style", show: .Some(true) }) }
+    let (p, _) = applied(a.session.plan(), ops, a.source(""))
+    // "Stop recording" was heard at the time but not in the transcript, so it goes by the clock.
+    let dur = a.session.duration
+    if tail > 0.0 && !a.commands.any({ o => o.what == .Stop }) { p.cut(Span { a: std.num.max(dur - tail - 0.3, 0.0), b: dur }) }
+    let card = a.commit(move p)
+    if card is .None { return }
+    let text = if n == 0 { "Undo brings the whole recording back." } else { "Followed ${if n == 1 { "1 spoken command" } else { "$n spoken commands" }}. Undo brings the whole recording back." }
+    a.session.chat.push(Note { mine: false, text, version: .Some(a.session.current), card })
+    a.job(.Save)
+}
+
 // MARK: The assistant
 
 /// Sends the message. What has only one meaning is done at once; the rest goes to the assistant.
 priv fn send(mut a: App) {
     let text = a.field.value.trim().clone()
     if text.is_empty() || !a.can_edit() { return }
+    a.hush()
     a.session.say(true, text, .None)
     a.field.set("")
     a.trouble = .None
@@ -928,6 +1050,7 @@ priv fn about_pick(mut a: App, ask: str) -> bool {
     let t = joined(words)
     match t {
         "split" | "split here" | "split this" | "split the clip" | "split at the playhead" | "cut here" => { let n = a.session.current; step(mut a, .Split); reply_with(mut a, n); return true }
+        "add a marker" | "add a marker here" | "add marker" | "marker here" | "mark this" | "mark this spot" | "drop a marker" | "drop a marker here" | "put a marker here" => { let n = a.session.current; if !a.on_marker() { step(mut a, .Marker) }; reply_with(mut a, n); return true }
         _ => {}
     }
     if a.pick == .None { return false }

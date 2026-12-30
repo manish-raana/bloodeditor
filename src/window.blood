@@ -19,6 +19,8 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
     let asking: Option<Question> = .None
     let opening: Option<str> = .None
     let exporting: Option<str> = .None
+    let recorder: Option<Job> = .None
+    let mouth: Option<Job> = .None
     let looking = false
     let drops = false
     let cursor = ui.PointerCursor.Default
@@ -87,7 +89,7 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
                     Native.import_clip(std.bytes.of_str(real))
                     opening = .Some(real)
                 }
-                .Listen => { try { put_job(mut hearing, start_listening(a.session.path)?) } catch { std.sys.IoError { .. } => out.push(.Trouble { why: "The speech helper is missing, so there are no captions." }) } }
+                .Listen => { try { put_job(mut hearing, start_listening(a.session.path, a.settings.speech)?) } catch { std.sys.IoError { .. } => out.push(.Trouble { why: "The speech helper is missing, so there are no captions." }) } }
                 .FindFaces => { Native.find_faces(); looking = true }
                 .Load { at } => Native.load_edit(std.bytes.of_str(wire(a.plan, a.session.heard(), a.segs)), at, 1)
                 .Quality { short } => Native.quality(short)
@@ -125,6 +127,10 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
                 .Thumb { slot, path } => Native.thumb(slot.to_i32(), std.bytes.of_str(path))
                 .Forget { path } => { try { hide_item(path)? } catch { _ => out.push(.Trouble { why: "The list couldn't be changed. Is the disk full?" }) } }
                 .CloseClip => { Native.close_clip(); looking = false }
+                .Record => { try { put_job(mut recorder, start_recorder(.Some(recording_path()))?) } catch { std.sys.IoError { .. } => out.push(.Told { talk: false, t: Told { error: .Some("The recorder is missing from the app.") } }) } }
+                .Talk => { try { put_job(mut mouth, start_recorder(.None)?) } catch { std.sys.IoError { .. } => out.push(.Told { talk: true, t: Told { error: .Some("The recorder is missing from the app.") } }) } }
+                .HangUp { talk } => if talk { hang_up(mut mouth) } else { hang_up(mut recorder) }
+                .Drop { talk } => if talk { drop_job(mut mouth) } else { drop_job(mut recorder) }
                 .Save => { if !a.session.path.is_empty() { try { a.session.save()? } catch { _ => out.push(.Trouble { why: "Your versions couldn't be saved. Is the disk full?" }) } } }
             }
         }
@@ -146,6 +152,8 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
         if poll_job(mut hearing) is .Some((said, _)) {
             try { out.push(.Heard { words: words_from(said)? }) } catch { NotHeard { why } => out.push(.Trouble { why }) }
         }
+        for t in told(mut recorder) { out.push(.Told { talk: false, t: t.clone() }) }
+        for t in told(mut mouth) { out.push(.Told { talk: true, t: t.clone() }) }
         match poll_question(mut asking) {
             .Waiting => {}
             .Started => out.push(.Step { what: "Preparing edits" })
@@ -168,6 +176,12 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
         for m in move out { let _ = r.send(mut a, ui.app.MAIN, move m, update) }
     }
     if move hearing is .Some(j) { (move j).stop() }
+    if move mouth is .Some(j) { (move j).stop() }
+    if move recorder is .Some(j) {
+        let job = move j
+        // A recording that is under way is finished, so the file can be opened later.
+        if a.taping == .Saving || a.taping is .On { since: _, said: _ } { job.hang_up(); let _ = (move job).finish() } else { (move job).stop() }
+    }
     if move asking is .Some(q) { let Question { job, codex: _, seen: _ } = move q; (move job).stop() }
     Native.close_clip()
 }
@@ -212,6 +226,27 @@ fn free_path(clip: str, codec: str) -> str needs { std.sys.Fs } {
 /// Puts `job` in `slot`, stopping one that is still there.
 priv fn put_job(mut slot: Option<Job>, move job: Job) needs { std.sys.Process } {
     match std.mem.replace(mut slot, .Some(move job)) { .Some(old) => (move old).stop(), .None => {} }
+}
+
+priv fn drop_job(mut slot: Option<Job>) needs { std.sys.Process } { match std.mem.take(mut slot) { .Some(j) => (move j).stop(), .None => {} } }
+priv fn hang_up(mut slot: Option<Job>) needs { std.sys.Process } {
+    match std.mem.take(mut slot) { .Some(j) => { let job = move j; job.hang_up(); put_job(mut slot, move job) }, .None => {} }
+}
+
+/// What the recorder in `slot` has said since the last call. The slot is empty after its last word.
+priv fn told(mut slot: Option<Job>) -> Vec<Told> needs { std.sys.Process } {
+    match std.mem.take(mut slot) {
+        .None => []
+        .Some(j) => {
+            let job = move j
+            let over = job.poll(0)
+            let said = [told_by(l) for l in job.lines()]
+            if said.any({ t => t.is_last() }) { let _ = (move job).finish(); return said }
+            if over { let _ = (move job).finish(); said.push(Told { error: .Some("The recorder stopped early. Try again.") }); return said }
+            put_job(mut slot, move job)
+            said
+        }
+    }
 }
 
 /// What `slot`'s program wrote, once it is done; the slot is empty again then.

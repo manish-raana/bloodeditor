@@ -185,8 +185,15 @@ pub fn App.stops(a: App) -> Vec<f64> {
     let out: Vec<f64> = [0.0, a.length]
     for c in a.pieces { out.push(c.at) }
     for l in a.lines { out.push(l.a) }
+    for m in a.marker_times() { out.push(m) }
     out
 }
+
+/// Where the markers are in the finished video. One whose moment was cut sits where the cut is.
+pub fn App.marker_times(a: App) -> Vec<f64> { [to_out(a.segs, m) for m in a.plan.markers] }
+/// Whether the marker at `m` in the clip is at the playhead.
+pub fn App.is_here(a: App, m: f64) -> bool { let d = to_out(a.segs, m) - a.time; d < 0.06 && d > -0.06 }
+pub fn App.on_marker(a: App) -> bool { a.plan.markers.any({ m => a.is_here(m) }) }
 
 // MARK: Frame
 

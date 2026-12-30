@@ -81,6 +81,8 @@ pub struct Plan {
     zooms: Vec<Zoom> = []
     /// Hides the zooms and titles without losing them.
     zooms_off: bool = false
+    /// Places the user marked to come back to, in the clip.
+    markers: Vec<f64> = []
     fixes: Vec<Fix> = []
     style: CaptionStyle = CaptionStyle {}
     looks: Vec<Look> = []

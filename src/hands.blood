@@ -239,7 +239,11 @@ fn lane(mut a: App, phase: Phase, x: f32, y: f32, add: bool) {
             if a.typing { typed(mut a) }
             let h = a.hit(x, y)
             match h {
-                .Ruler => { a.grab = .Scrub; a.seek(a.on_frame(a.t_of(x))) }
+                .Ruler => {
+                    a.grab = .Scrub
+                    let (t, hit) = a.snapped(a.t_of(x), a.marker_times())
+                    a.seek(if hit { t } else { a.on_frame(t) })
+                }
                 .None => { a.pick = .None; a.grab = .Scrub; a.seek(a.on_frame(a.t_of(x))) }
                 .Caption { i } => {
                     a.pick = .Caption { word: a.lines[i].word }

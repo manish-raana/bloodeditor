@@ -29,6 +29,7 @@ priv fn timeline_tools(a: App, w: f32, mut v: ui.View<Msg>) {
         tool(mut v, "zoom", "plus.magnifyingglass", "Add a zoom", false, ok, .AddZoom)
         tool(mut v, "title", "textformat", "Add a title or motion piece", false, ok, .AddTitle)
         tool(mut v, "music", "music.note", "Add music", false, ok, .PickSong)
+        tool(mut v, "marker", if a.on_marker() { "bookmark.fill" } else { "bookmark" }, if a.on_marker() { "Remove this marker (M)" } else { "Add a marker (M)" }, a.on_marker(), ok, .Marker)
         gap_line(mut v, "l1")
         tool(mut v, "snap", "arrow.right.and.line.vertical.and.arrow.left", if a.settings.space.snap { "Snapping is on" } else { "Snapping is off" }, a.settings.space.snap, true, .Snap)
         if !a.gaps.is_empty() {
@@ -113,6 +114,13 @@ priv fn lanes(a: App, mut v: ui.View<Msg>) {
         effects_lane(a, w, mut v)
         clip_lanes(a, tr, w, mut v)
         song_lane(a, tr.music, w, mut v)
+        let ms = a.marker_times()
+        for i in 0..ms.len() {
+            let x = a.x_of(ms[i])
+            if x < -5.0 || x > w + 5.0 { continue }
+            box_at(mut v, "marker-line", i, x - 0.5, 8.0, 1.0, tr.h - 8.0, filled_tint(mut v, GREEN, 0.45))
+            box_at(mut v, "marker", i, x - 4.0, 2.0, 8.0, 11.0, rounded(mut v, GREEN, 2.0))
+        }
         for i in 0..a.marks.len() { let x = a.x_of(a.marks[i].out); if x >= 0.0 && x <= w { box_at(mut v, "mark", i, x - 1.0, 0.0, 2.0, tr.h, filled(mut v, GOLD)) } }
         if a.snap_at is .Some(t) { box_at(mut v, "snap", 0, a.x_of(t) - 0.5, 0.0, 1.0, tr.h, filled(mut v, PICKED)) }
         let x = a.x_of(a.time)

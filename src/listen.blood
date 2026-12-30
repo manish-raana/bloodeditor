@@ -4,10 +4,12 @@ namespace bloodeditor
 @derive(std.Json)
 priv struct Heard { words: Vec<Word> = [], error: Option<str> = .None }
 
-pub fn start_listening(path: str) -> Job needs { Native, std.sys.Process } fails { std.sys.IoError } {
+/// `by` is the engine picked in the settings: `apple`, or empty for TinyASR where it knows the language.
+pub fn start_listening(path: str, by: str) -> Job needs { Native, std.sys.Process } fails { std.sys.IoError } {
     let dir = program_dir()
     let cmd = std.sys.command("$dir/be-transcribe")
     cmd.args.push(path.clone())
+    if !by.is_empty() { cmd.args.push(by.clone()) }
     start_job(cmd, "")?
 }
 

@@ -80,6 +80,13 @@ pub fn changed(a: Plan, b: Plan, src: Source) -> Option<Card> {
     }
     if a.splits != b.splits { titles.push(if b.splits.len() > a.splits.len() { "Split the clip" } else { "Joined the clip" }) }
 
+    if a.markers != b.markers {
+        let new = [m for m in b.markers if !a.markers.contains(m)]
+        titles.push(if new.is_empty() { "${count(a.markers.len() - b.markers.len(), "marker", "markers")} removed" } else { "${count(new.len(), "marker", "markers")} added" })
+        for k in 0..std.num.min(new.len(), 3) { rows.push(Row { name: "Marker", to: tenths(to_out(now, new[k])) }) }
+        if at is .None && !new.is_empty() { at = .Some(new[0]) }
+    }
+
     // Captions.
     if a.style.show != b.style.show {
         titles.push(if b.style.show { "Captions on" } else { "Captions off" })

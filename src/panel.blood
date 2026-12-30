@@ -108,7 +108,8 @@ fn ideas(a: App) -> Vec<(str, str)> {
         _ => {}
     }
     let out: Vec<(str, str)> = []
-    let Loose { fillers, repeats, pauses } = a.loose
+    let Loose { fillers, repeats, pauses, spoken } = a.loose
+    if spoken > 0 { out.push(("Follow spoken commands", "follow my spoken commands")) }
     if pauses > 0 && a.plan.max_pause <= 0.0 { out.push(("Remove pauses", "remove pauses")) }
     if fillers > 0 { out.push(("Remove filler words", "remove filler words")) }
     if repeats > 0 { out.push(("Remove repeats", "remove repeats")) }
@@ -200,9 +201,17 @@ priv fn composer(a: App, lines: [(u64, u64)], room: f32, words_h: f32, h: f32, m
             opener(mut v, "model", "", model_label(a.settings.model), a.menu == .Model, true, .Open { menu: .Model })
             opener(mut v, "effort", "", effort_label(a.settings.effort), a.menu == .Effort, true, .Open { menu: .Effort })
             push(mut v, "push")
+            mic(a, a.can_edit(), mut v)
+            over_by(mut v, "g", 4.0)
             if a.asking is .Some(_) { round_button(mut v, "stop", "stop.fill", "Stop", 28.0, .Quiet, true, .Stop) } else { round_button(mut v, "go", "arrow.up", "Send", 28.0, .Main, a.can_edit() && !a.field.value.trim().is_empty(), .Send) }
         }
     }
+}
+
+/// Turns the microphone on for a spoken request, and off again.
+fn mic(a: App, on: bool, mut v: ui.View<Msg>) {
+    let live = a.talking is .Some(_)
+    tool(mut v, "mic", if live { "mic.fill" } else { "mic" }, if live { "Stop listening (⌘J)" } else { "Say it instead (⌘J)" }, live, on || live, .Talk)
 }
 
 /// What the message is about, with a way to let go of it.
@@ -219,7 +228,7 @@ priv fn about(mut v: ui.View<Msg>, key: str, i: u64, icon: str, color: u32, text
 priv fn words_box(a: App, lines: [(u64, u64)], room: f32, h: f32, mut v: ui.View<Msg>) {
     let many = lines.len > 1
     let text = a.field.value.clone()
-    let hint = if !a.marks.is_empty() { "What should change here?" } else { "Describe your edit…" }
+    let hint = if a.talking is .Some(_) { if a.ear { "Listening…" } else { "Turning the microphone on…" } } else if !a.marks.is_empty() { "What should change here?" } else { "Describe your edit…" }
     v.stack("words", ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
         let none = ui.Color.clear()
         let st = v.style(ui.Style { bg: .Some(none), hover_bg: .Some(none), pressed_bg: .Some(none), color: .Some(if many { none } else { rgb(if text.is_empty() { FAINT } else { INK }) }), caret_ink: .Some(if many { none } else { rgb(PICKED) }), pad: ui.Insets { left: 8.0, right: 8.0, top: 8.0, bottom: 4.0 }, font: type_of(COMPOSE_PT, REGULAR), ..ui.Style.plain() })

@@ -4,7 +4,7 @@ A Mac video editor you talk to, written in [Blood](https://blood-lang.org). Drop
 
 ## Build and run
 
-You need an Apple silicon Mac on macOS 26 or later, Xcode's command line tools and Blood 0.0.23.
+You need an Apple silicon Mac on macOS 26 or later, Xcode's command line tools, Rust and Blood 0.0.23. The first build downloads a 34 MB speech model and checks it.
 
 ```bash
 ./build.sh
@@ -15,6 +15,31 @@ open "build/Blood Editor.app"
 ```
 
 Common requests, such as "remove pauses", "make all captions white" or "15% bigger", run at once on your Mac. Anything else goes to Claude Code or Codex, whichever you pick, with your own sign-in.
+
+## Recording with spoken commands
+
+Press Record screen (⌘R) and talk. The main screen and the microphone are recorded; the editor's own window is left out. While you talk you can say:
+
+| Say | What happens |
+| --- | --- |
+| "Scratch that" | The last take goes. If you start the sentence again, only what you said again is replaced |
+| "Zoom in", "Zoom out" | Zooms in 30% until you say "zoom out", or for the next sentence |
+| "Add a marker" | A marker on the timeline |
+| "Stop recording" | The recording ends and opens |
+
+Leave a short pause around a command, so "you can stop recording from the menu" stays an ordinary sentence. The commands are cut, long pauses are shortened and captions are on. All of it is one version, so Undo brings the whole recording back. Recordings are saved in Movies, Blood Editor.
+
+For a video recorded elsewhere, say or press "Follow spoken commands". The commands are in English.
+
+macOS asks for the microphone and the screen the first time. A new build may have to ask again, because the app is only signed for this Mac.
+
+## Saying a request
+
+Press the microphone beside the message (⌘J) and say what should change. It is sent when you pause. Esc forgets it.
+
+## Speech recognition
+
+[TinyASR](https://github.com/dkaraush/tinyasr) by Telegram turns speech into words, for clips and live, in English, Spanish, Italian and Portuguese. Other languages go to Apple's on-device model, which can also be picked for everything under Properties, Speech recognition. TinyASR is Apache 2.0; `native/tinyasr/WHERE.md` says which version is included and why.
 
 ## Cleaning up the sound
 
@@ -38,12 +63,14 @@ Pieces come with their own sounds, set a little under the speech. Turn one off i
 | --- | --- |
 | Space, J K L | Play and pause; back, stop, forward |
 | ← → (with Shift) | One frame (ten frames) |
-| ↑ ↓ | Previous or next cut |
+| ↑ ↓ | Previous or next cut or marker |
+| M | Add a marker, or remove the one there |
 | ⌘B, Delete | Split at the playhead; delete what is selected |
 | Return | Edit the text of the selected caption or title |
 | Option + arrows | Nudge the selected caption or title |
 | ⌘Z, ⇧⌘Z | Undo, redo |
-| ⌘K | Type a request |
+| ⌘K, ⌘J | Type a request, say a request |
+| ⌘R | Record the screen; stop recording |
 | ⌘E | Export |
 | ⌘0, ⌘+, ⌘− | Fit the timeline, zoom in, zoom out |
 | Esc | Close, deselect or leave the plain preview |
@@ -71,11 +98,12 @@ Request → Claude, Codex or a built-in phrase → a checked list of changes →
 - `src/motion.blood`, `native/motion.m`: what motion pieces are and where they go, and how they are drawn and move. The word behind you uses Apple's person cut-out, a quicker one in the preview than in the export.
 - `native/tone.m`: the clean-up filter that runs while the speech plays, and the loudness measuring behind it (ITU-R BS.1770). What can be chosen is in `src/clean.blood`.
 - `native/sound.m`: the sounds of motion pieces, made from noise and sine waves with the same timings as the drawing. No recordings are used.
-- `native/transcribe.swift`: speech to text with Apple's on-device model.
+- `native/tiny.swift`, `native/transcribe.swift`: speech to text with TinyASR or Apple's on-device model.
+- `native/record.swift`, `src/record.blood`: recording the screen and hearing requests live. `src/spoken.blood` finds the commands and turns them into changes.
 
 The renderer is AVFoundation, not Bloodshot. Bloodshot should only replace it once a test shows that real footage, captions and exports come out right.
 
-What leaves the Mac: the transcript, the plan, the chat and pictures of spots you mark, sent to the assistant you picked. The clip and its sound stay here. Versions are saved in `~/Library/Application Support/BloodEditor`.
+What leaves the Mac: the transcript, the plan, the chat and pictures of spots you mark, sent to the assistant you picked. The clip, its sound and what the microphone hears stay here; only the words of a request are sent. Versions are saved in `~/Library/Application Support/BloodEditor`.
 
 ## Test
 

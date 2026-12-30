@@ -1,0 +1,48 @@
+/// Recording the screen and listening for a spoken request, through the `be-record` helper beside the
+/// program. It writes one JSON object a line, and stops when its input is closed.
+namespace bloodeditor
+
+@derive(std.Json, Eq, Show)
+pub struct Told {
+    /// It has started recording or listening.
+    on: Option<bool> = .None
+    /// What was said so far.
+    said: Option<str> = .None
+    secs: Option<f64> = .None
+    /// The finished recording, and how long before its end "stop recording" was said.
+    path: Option<str> = .None
+    tail: Option<f64> = .None
+    done: Option<bool> = .None
+    error: Option<str> = .None
+}
+
+/// Whether nothing more comes after this.
+pub fn Told.is_last(t: Told) -> bool { t.path is .Some(_) || t.done is .Some(_) || t.error is .Some(_) }
+
+/// Where recording the screen has got to. `since` is in seconds since 1970.
+@derive(Eq, Show)
+pub enum Taping { No, Starting, On { since: u64, said: str }, Saving }
+
+/// Records the screen into `out`, or with none listens for one request.
+pub fn start_recorder(out: Option<str>) -> Job needs { Native, std.sys.Process } fails { std.sys.IoError } {
+    let dir = program_dir()
+    let cmd = std.sys.command("$dir/be-record")
+    if out is .Some(path) { cmd.args.push("screen"); cmd.args.push(path.clone()) } else { cmd.args.push("mic") }
+    open_job(cmd)?
+}
+
+/// What a line from the helper says. Anything unreadable says nothing.
+pub fn told_by(line: str) -> Told { try { std.json.decode<Told>(line)? } catch { _ => Told {} } }
+
+/// Where the next recording goes: "Recording 2026-12-30 at 14.05.12.mov" in Movies.
+pub fn recording_path() -> str needs { std.sys.Env, std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let off = try { std.sys.Clock.zone_offset(now)? } catch { _ => 0 }
+    "${std.sys.Env.var("HOME") ?? "/tmp"}/Movies/Blood Editor/${recording_name(now, off)}.mov"
+}
+/// `off` is how many seconds local time is ahead.
+fn recording_name(at: std.time.Timestamp, off: i64) -> str {
+    // Like "2026-12-30T14:05:12Z".
+    let t = std.time.format_datetime_utc(std.time.utc(std.time.Timestamp { ns: at.ns / 1_000_000_000 * 1_000_000_000 + off * 1_000_000_000 }))
+    "Recording ${t[0..10].clone()} at ${t[11..19].clone().replace(":", ".")}"
+}

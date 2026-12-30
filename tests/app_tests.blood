@@ -433,3 +433,17 @@ test "Escape closes the export sheet, and the tabs and menus answer a press" {
     play(mut a, [.Key { key: .Escape }])
     assert a.menu == .None
 }
+
+test "M marks, and Command J and R turn on the microphone and the recorder" {
+    let a = ready()
+    a.time = 2.0
+    let cmd = ui.Mods { cmd: true }
+    play(mut a, [.Key { key: .Char { ch: 109u32 } }])
+    assert a.plan.markers.len() == 1
+    play(mut a, [.Key { key: .Char { ch: 106u32 }, mods: cmd }])
+    assert a.talking is .Some(_) && a.todo.any({ d => d == Do.Talk })
+    play(mut a, [.Key { key: .Char { ch: 114u32 }, mods: cmd }])
+    assert a.taping == .Starting && a.page == .Home && a.talking is .None && a.todo.any({ d => d == Do.Record })
+    step(mut a, .Speech { name: "apple" })
+    assert a.settings.speech == "apple" && a.todo.any({ d => d is .SaveSettings })
+}

@@ -39,6 +39,8 @@ pub fn quick(ask: str, picked: bool) -> Option<Quick> {
             return .Some(.Ops { ops: [Op { op: "silence", level: .Some("balanced") }] })
         "keep silences" | "bring the silences back" | "put the silences back" | "keep the pauses" => return .Some(.Ops { ops: [Op { op: "silence", level: .Some("off") }] })
         "remove filler words" | "remove the filler words" | "remove fillers" | "cut filler words" | "remove all filler words" => return .Some(.Ops { ops: [Op { op: "remove_fillers" }] })
+        "follow my commands" | "follow the commands" | "follow my spoken commands" | "follow the spoken commands" | "follow my voice commands" | "follow the voice commands" | "do what i said" => return .Some(.Ops { ops: [Op { op: "spoken" }] })
+        "remove the markers" | "remove markers" | "remove all markers" | "clear markers" | "clear the markers" => return .Some(.Ops { ops: [Op { op: "clear_markers" }] })
         "remove repeats" | "remove repeated phrases" | "remove the repeats" => return .Some(.Ops { ops: [Op { op: "remove_repeats" }] })
         "add captions" | "generate captions" | "show captions" | "show the captions" | "add subtitles" | "captions on" => return .Some(.Ops { ops: [Op { op: "caption_style", show: .Some(true) }] })
         "hide captions" | "hide the captions" | "remove captions" | "remove the captions" | "captions off" | "no captions" => return .Some(.Ops { ops: [Op { op: "caption_style", show: .Some(false) }] })

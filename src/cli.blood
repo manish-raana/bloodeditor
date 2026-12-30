@@ -90,7 +90,7 @@ pub fn edit_command(args: [str]) needs { Native, std.sys.Host } fails { Stopped,
     let s = Session.reopen(path, dur) ?? Session.new(path, dur, Native.width(), Native.height())
     say("Opened ${secs(dur)} s, ${s.width.to_u64()}x${s.height.to_u64()}, version ${s.current + 1}")
     if s.words is .None {
-        let job = start_listening(path)?
+        let job = start_listening(path, saved_settings().speech)?
         while !job.poll(1_000_000_000) {}
         let (heard, _) = (move job).finish()
         s.words = .Some(words_from(heard)?)

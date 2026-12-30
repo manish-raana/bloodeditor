@@ -31,6 +31,8 @@ priv fn keys(a: App, editing: bool, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     v.key(.Char { ch: 110u32 }, cmd, .NewVideo)
     v.key(.Char { ch: 111u32 }, cmd, .PickClip)
+    v.key(.Char { ch: 114u32 }, cmd, .Record)
+    v.key(.Char { ch: 106u32 }, cmd, .Talk)
     v.key(.Escape, none, .Escape)
     if !editing { v.key(.Enter, none, .Begin); return }
     if a.exporting { return }
@@ -48,6 +50,7 @@ priv fn keys(a: App, editing: bool, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 106u32 }, none, .Rate { speed: -1.0 })
     v.key(.Char { ch: 107u32 }, none, .Pause)
     v.key(.Char { ch: 108u32 }, none, .Rate { speed: 1.0 })
+    v.key(.Char { ch: 109u32 }, none, .Marker)
     v.key(.Home, none, .Seek { t: 0.0 })
     v.key(.End, none, .Seek { t: a.length })
     v.key(.Backspace, none, .Delete)

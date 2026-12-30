@@ -1,19 +1,45 @@
-// be-transcribe <media file>: prints {"words":[{"s":0.0,"e":0.24,"t":"Hey"}, ...]} using Apple's
-// on-device speech model. The audio never leaves the Mac.
+// be-transcribe <media file> [tiny|apple]: prints {"words":[{"s":0.0,"e":0.24,"t":"Hey"}, ...]} using
+// Telegram's TinyASR, or Apple's on-device model when asked to or when this Mac's language isn't one
+// TinyASR's model knows. The audio never leaves the Mac.
 import AVFoundation
 import Speech
 
-struct Word: Encodable { let s: Double; let e: Double; let t: String }
-struct Out: Encodable { var words: [Word] = []; var error: String? = nil }
+struct Out: Encodable { var words: [Word] = []; var by = ""; var error: String? = nil }
 
 @main struct Main {
     static func main() async {
         var out = Out()
-        do { out.words = try await transcribe(URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "")) }
+        let args = CommandLine.arguments
+        let url = URL(fileURLWithPath: args.count > 1 ? args[1] : "")
+        do {
+            if let lang = Tiny.language, args.count < 3 || args[2] != "apple" { out.by = "tiny"; out.words = try await tiny(url, lang) }
+            else { out.by = "apple"; out.words = try await transcribe(url) }
+        }
         catch { out.error = (error as? Failure)?.text ?? error.localizedDescription }
         FileHandle.standardOutput.write((try? JSONEncoder().encode(out)) ?? Data())
     }
-    struct Failure: Error { let text: String }
+
+    static func tiny(_ url: URL, _ lang: String) async throws -> [Word] {
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return [] }
+        let start = try await track.load(.timeRange).start.seconds
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false])
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? Failure(text: "The sound in this clip can't be read.") }
+        let words = try Tiny().words(in: lang) {
+            guard let sample = output.copyNextSampleBuffer() else {
+                if reader.status == .failed { throw reader.error ?? Failure(text: "The sound in this clip can't be read.") }
+                return nil
+            }
+            guard let block = CMSampleBufferGetDataBuffer(sample) else { return [] }
+            var pcm = [Float](repeating: 0, count: CMBlockBufferGetDataLength(block) / 4)
+            _ = pcm.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!) }
+            return pcm
+        }
+        return words.map { Word(s: $0.s + start, e: $0.e + start, t: $0.t) }
+    }
 
     static func transcribe(_ url: URL) async throws -> [Word] {
         let asset = AVURLAsset(url: url)

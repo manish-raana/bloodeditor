@@ -104,6 +104,8 @@ pub struct Settings {
     /// A name Claude Code knows, `codex`, or empty for the one Claude Code uses by default.
     model: str = ""
     effort: str = "low"
+    /// What turns speech into words: `apple`, or empty for TinyASR.
+    speech: str = ""
     space: Space = Space {}
     output: Output = Output {}
 }

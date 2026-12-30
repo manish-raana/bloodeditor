@@ -13,6 +13,7 @@
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Blood Editor records your voice with your screen, and listens when you press the microphone. The sound stays on this Mac.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Blood Editor turns the speech in your clip into captions, on this Mac.</string>
 </dict>
 </plist>

@@ -222,6 +222,11 @@ pub fn apply(mut p: Plan, o: Op, src: Source) fails { BadOp } {
             if rs.is_empty() { fail BadOp { why: "nothing is said twice in a row in this clip" } }
             for (a, b) in rs { p.remove_words(a, b) }
         }
+        "spoken" => {
+            if follow(mut p, src.words, src.faces, src.dur) == 0 { fail BadOp { why: "I didn't hear any commands, like \"scratch that\" or \"zoom in\", in this clip" } }
+        }
+        "marker" => p.mark(stretch(p, o, src)?.a)
+        "clear_markers" => { p.markers = [] }
         "silence" => {
             if o.level is .Some(n) {
                 let .Some((m, b, a)) = silence_level(n) else { fail BadOp { why: "silence cutting is gentle, balanced, aggressive or off" } }

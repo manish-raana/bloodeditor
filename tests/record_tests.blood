@@ -1,0 +1,157 @@
+/// Recording the screen, spoken requests and markers.
+namespace bloodeditor
+
+priv fn told_in(line: str) -> Told { told_by(line) }
+priv fn blank() -> App { let a = App {}; step(mut a, .Sized { w: 1280.0, h: 840.0 }); a }
+priv fn hear(mut a: App, talk: bool, line: str) { step(mut a, .Told { talk, t: told_in(line) }) }
+priv fn spoken_clip() -> Vec<Word> {
+    let out: Vec<Word> = []
+    let t: f64 = 0.5
+    for w in "This is wrong. | Scratch that. | This is right. | Zoom in. | Here is the inbox. | Add a marker. | Thanks for watching. | Stop recording.".split(" ") { if w == "|" { t += 0.8 } else { out.push(Word { s: t, e: t + 0.28, t: w.clone() }); t += 0.3 } }
+    out
+}
+/// Records `words` and lets the app open and hear them, with "stop recording" said `tail` before the end.
+priv fn recorded(words: [Word], tail: f64) -> App {
+    let a = blank()
+    let dur = if words.len == 0 { 8.0 } else { words[words.len - 1].e + 1.0 }
+    step(mut a, .Record)
+    hear(mut a, false, "{\"on\":true}")
+    hear(mut a, false, "{\"path\":\"/m/take.mov\"${if tail > 0.0 { ",\"tail\":${secs(tail)}" } else { "" }}}")
+    let env = Vec.filled<f32>((dur / HOP).to_u64() + 1, -70.0)
+    for w in words { for i in (w.s / HOP).to_u64()..(w.e / HOP).to_u64() { env[i] = -20.0 } }
+    step(mut a, .Opened { session: Session.new("/m/take.mov", dur, 1920.0, 1080.0), env, fps: 30.0 })
+    step(mut a, .Heard { words: [w.clone() for w in words] })
+    a
+}
+priv fn has(a: App, d: Do) -> bool { a.todo.any({ x => x == d }) }
+
+test "the recorder's lines are read whole, even when they arrive in pieces" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"on\":true}\n{\"said\":\"Hel")
+    let (first, at) = lines_in(b, 0)
+    assert first == ["{\"on\":true}"]
+    b.push_str("lo é\",\"secs\":1.5}\n\n")
+    let (second, end) = lines_in(b, at)
+    assert second.len() == 1 && end == b.len()
+    let t = told_in(second[0])
+    assert t.said == .Some("Hello é") && t.secs == .Some(1.5) && !t.is_last()
+    assert told_in("{\"done\":true}").is_last() && told_in("not json") == Told {}
+}
+
+test "recordings are named after the local time" {
+    assert recording_name(std.time.Timestamp { ns: 1_798_639_512_345_000_000 }, 19800) == "Recording 2026-12-30 at 19.35.12"
+}
+
+test "record, stop, and the recording opens" {
+    let a = blank()
+    a.now = 100
+    step(mut a, .Record)
+    assert a.taping == .Starting && has(a, .Record) && a.page == .Home
+    hear(mut a, false, "{\"on\":true}")
+    hear(mut a, false, "{\"said\":\"Hello there\",\"secs\":2.0}")
+    assert a.taping == Taping.On { since: 100, said: "Hello there" }
+    // Nothing else opens meanwhile.
+    step(mut a, .OpenClip { path: "/a/other.mp4" })
+    assert a.stage == .Empty && a.trouble is .Some(_)
+    step(mut a, .Record)
+    assert a.taping == .Saving && has(a, .HangUp { talk: false })
+    hear(mut a, false, "{\"path\":\"/m/take.mov\"}")
+    assert a.taping == .No && a.stage == .Opening && has(a, .Import { path: "/m/take.mov" })
+}
+
+test "a recorder that can't start says why, and one that is called off says nothing" {
+    let a = blank()
+    step(mut a, .Record)
+    hear(mut a, false, "{\"error\":\"Not allowed.\"}")
+    assert a.taping == .No && a.trouble == .Some("Not allowed.")
+    step(mut a, .Record)
+    step(mut a, .Record)
+    assert a.taping == .No && has(a, .Drop { talk: false }) && a.trouble is .None
+    hear(mut a, false, "{\"on\":true}")
+    assert a.taping == .No
+}
+
+test "a new recording does what was said, as one version that can be undone" {
+    let a = recorded(spoken_clip(), 1.4)
+    assert a.session.versions.len() == 2 && a.plan.zooms.len() == 1 && a.plan.markers.len() == 1 && a.plan.style.show && a.plan.max_pause > 0.0
+    let left = joined([w.t.clone() for w in a.session.heard() if is_heard(a.segs, w)])
+    assert a.session.versions.len() == 2
+    assert a.plan.zooms.len() == 1
+    assert a.plan.markers.len() == 1
+    assert a.plan.max_pause > 0.0
+    assert left == "This is right. Here is the inbox. Thanks for watching."
+    let n = a.session.chat[a.session.chat.len() - 1]
+    assert n.card is .Some(_) && n.text.starts_with("Followed 4 spoken commands.") && a.loose.spoken == 0
+    let whole = a.session.duration
+    step(mut a, .Undo)
+    assert near(a.length, whole) && a.loose.spoken == 4
+}
+
+test "a stop the transcript missed is cut by the clock, and other clips are left alone" {
+    let ws = [w.clone() for w in spoken_clip()]
+    ws = [ws[i].clone() for i in 8..ws.len() - 2]
+    let a = recorded(ws, 0.9)
+    assert a.segs[a.segs.len() - 1].b < a.session.duration - 1.0
+    let b = blank()
+    step(mut b, .OpenClip { path: "/a/clip.mp4" })
+    step(mut b, .Opened { session: Session.new("/a/clip.mp4", 30.0, 1080.0, 1920.0), env: Vec.filled<f32>(1501, -20.0), fps: 30.0 })
+    step(mut b, .Heard { words: spoken_clip() })
+    assert b.session.versions.len() == 1 && ideas(b)[0].0 == "Follow spoken commands"
+    step(mut b, .Ask { text: ideas(b)[0].1.clone() })
+    assert b.session.versions.len() == 2 && b.loose.spoken == 0
+}
+
+test "a recording without speech keeps everything" {
+    let a = recorded([], 0.0)
+    assert a.session.versions.len() == 1 && near(a.length, 8.0)
+}
+
+test "a spoken request is written as it is heard and sent when it is done" {
+    let a = recorded(talk(), 0.0)
+    let was = a.session.versions.len()
+    step(mut a, .Talk)
+    assert has(a, .Talk) && a.talking == .Some("")
+    hear(mut a, true, "{\"on\":true}")
+    hear(mut a, true, "{\"said\":\"Remove filler\",\"secs\":1}")
+    assert a.field.value == "Remove filler"
+    hear(mut a, true, "{\"said\":\"Remove filler words.\",\"secs\":2}")
+    hear(mut a, true, "{\"done\":true}")
+    assert a.talking is .None && a.session.versions.len() == was + 1 && a.field.value.is_empty() && a.loose.fillers == 0
+}
+
+test "Escape forgets a spoken request, and hearing nothing sends nothing" {
+    let a = recorded(talk(), 0.0)
+    a.field.set("make it")
+    let was = a.session.chat.len()
+    step(mut a, .Talk)
+    hear(mut a, true, "{\"on\":true}")
+    hear(mut a, true, "{\"said\":\"louder\"}")
+    assert a.field.value == "make it louder"
+    step(mut a, .Escape)
+    assert a.field.value == "make it" && a.talking is .None && has(a, .Drop { talk: true })
+    hear(mut a, true, "{\"said\":\"louder please\"}")
+    assert a.field.value == "make it"
+    step(mut a, .Talk)
+    hear(mut a, true, "{\"on\":true}")
+    hear(mut a, true, "{\"done\":true}")
+    assert a.session.chat.len() == was && a.trouble is .Some(_)
+}
+
+test "markers are added, stopped at, snapped to and removed" {
+    let a = recorded(talk(), 0.0)
+    step(mut a, .Undo)
+    a.time = 2.0
+    step(mut a, .Marker)
+    assert a.plan.markers.len() == 1 && near(a.plan.markers[0], 2.0) && a.on_marker()
+    step(mut a, .Seek { t: 0.0 })
+    a.time = 0.0
+    step(mut a, .Skip { on: true })
+    assert has(a, .Seek { t: a.marker_times()[0] })
+    assert a.stops().any({ t => near(t, 2.0) })
+    a.time = 4.0
+    step(mut a, .Ask { text: "Add a marker here." })
+    assert a.plan.markers.len() == 2
+    a.time = 2.0
+    step(mut a, .Marker)
+    assert a.plan.markers.len() == 1 && near(a.plan.markers[0], 4.0)
+}
