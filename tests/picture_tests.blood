@@ -1,0 +1,43 @@
+/// The finished picture, made by the renderer the preview and the export use, from the film in docs.
+namespace bloodeditor
+
+const FILM: str = "docs/film.mp4"
+
+/// How much of the area `at` (x, y, w, h as shares of the frame) is white in the picture `file`.
+priv fn whiteness(file: str, at: [f64]) -> f64 needs { Native } {
+    let (w, h): (u64, u64) = (640, 360)
+    Native.card(std.bytes.of_str(file), w.to_i32(), h.to_i32())
+    let seen: Option<Printed> = .None
+    while seen is .None { Native.pump(0.01); seen = next_card() }
+    let .Some(p) = seen else { return 0.0 }
+    let (white, all): (u64, u64) = (0, 0)
+    for y in (at[1] * h.to_f64()).to_u64()..((at[1] + at[3]) * h.to_f64()).to_u64() {
+        for x in (at[0] * w.to_f64()).to_u64()..((at[0] + at[2]) * w.to_f64()).to_u64() {
+            let i = (y * w + x) * 4
+            all += 1
+            if p.px[i] > 200u8 && p.px[i + 1] > 200u8 && p.px[i + 2] > 200u8 { white += 1 }
+        }
+    }
+    white.to_f64() / std.num.max(all, 1).to_f64()
+}
+
+@timeout(ms: 60000)
+test "a plain title is in the finished picture for as long as it lasts" {
+    provide { Native, std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let file = dir.join("frame.png")?
+        open_clip(FILM)?
+        let s = Session.new(FILM, Native.duration(), Native.width(), Native.height())
+        let _ = s.add(Plan { titles: [Title { a: 1.0, b: 3.0, text: "Blood Editor", style: title_style() }] }, "Title")
+        load(s, [], 0)?
+        let place = Vec.filled<f64>(8, 0.0)
+        assert Native.text_box(2.0, mut place) == 2
+        let on_title = place.slice(4, 8)
+        for (t, there) in [(0.5f64, false), (2.0, true), (3.5, false)] {
+            assert Native.still(t, -1.0, 0.0, 0.0, 0.0, std.bytes.of_str(file)) == 0
+            let white = whiteness(file, on_title)
+            assert if there { white > 0.2 } else { white < 0.02 }
+        }
+    }
+}

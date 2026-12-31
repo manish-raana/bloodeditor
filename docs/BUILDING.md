@@ -50,8 +50,8 @@ blood test
 ```
 
 The tests cover the rules of every edit, the requests, storyboards and the window's layout, including clicks, drags and typing. They need no
-permissions and no assistant. They don't look at a finished picture, listen to the sound or record a real screen, so check those yourself. The
-[command line](GUIDE.md#command-line) helps with the first two.
+permissions and no assistant. One of them looks for a title in the finished picture. Nothing else checks how a picture looks, what the sound is
+like or a real screen recording, so check those yourself. The [command line](GUIDE.md#command-line) helps with the first two.
 
 ## Give it to other people
 

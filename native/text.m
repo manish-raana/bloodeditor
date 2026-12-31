@@ -235,7 +235,8 @@ static NSArray<NSString *> *shown(BECue *c, BEStyle *s) { return [s->anim isEqua
 }
 - (CIImage *)behindAt:(double)t {
     BECue *title = cue_at(_titles, t);
-    return title && [title->piece->kind isEqual:@"behind"] ? be_piece(title->piece, t, _render) : nil;
+    BEPiece *p = title ? title->piece : nil; // a plain title has none
+    return p && [p->kind isEqual:@"behind"] ? be_piece(p, t, _render) : nil;
 }
 - (int)boxAt:(double)t into:(double *)o {
     BECue *c = cue_at(_cues, t), *title = cue_at(_titles, t);
