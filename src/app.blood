@@ -163,6 +163,9 @@ pub enum Msg {
     Moved { from: str, to: str }
     Gone { path: str }
     Trouble { why: str }
+    /// The preview couldn't be made, and why.
+    Stuck { why: str }
+    Reload
     Dismiss
     // Recording and the microphone.
     Record
@@ -404,6 +407,8 @@ pub struct App {
     seen: bool = false
     stripped: bool = false
     loading: bool = false
+    /// Why the preview couldn't be made, until it is made again.
+    stuck: Option<str> = .None
     listening: bool = false
     asking: Option<str> = .None
     step: str = ""
@@ -513,10 +518,17 @@ priv fn same_job(x: Do, d: Do) -> bool { match x { .Load { at: _ } => d is .Load
 
 /// Puts work on the list. Only the newest of these matters, so older ones are dropped.
 fn App.job(mut a: App, move d: Do) {
+    if d is .Load { at: _ } || d is .Board { shots: _ } { a.unstick() }
     let rest: Vec<Do> = []
     for x in a.todo { if !same_job(x, d) { rest.push(x.clone()) } }
     rest.push(move d)
     a.todo = move rest
+}
+
+/// Takes back that the preview couldn't be made: it is being made again, or its picture came after all.
+fn App.unstick(mut a: App) {
+    if a.trouble == a.stuck { a.trouble = .None }
+    a.stuck = .None
 }
 
 /// Works out what is shown again and loads it, at the same moment of the clip.
@@ -832,6 +844,7 @@ pub fn step(mut a: App, move msg: Msg) {
             a.opening = .None
             a.moved = .None
             a.seen = false
+            a.stuck = .None
             a.stripped = false
             a.attached = .None
             a.field.set("")
@@ -888,6 +901,8 @@ pub fn step(mut a: App, move msg: Msg) {
             a.taped = .None
             if a.stage == .Opening { a.opening = .None; a.first = .None; a.moved = .None; a.stage = if a.session.path.is_empty() { .Empty } else { .Ready } }
         }
+        .Stuck { why } => { a.trouble = .Some(why.clone()); a.stuck = .Some(why) }
+        .Reload => { if a.stage == .Ready { a.refresh() } }
         .Unheard { why } => {
             a.trouble = .Some(why)
             a.taped = .None

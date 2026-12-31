@@ -34,6 +34,7 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
     let making: Option<Vec<Shot>> = .None
     let joining: Option<Vec<Shot>> = .None
     let looking = false
+    let failed = false // the newest edit couldn't be shown
     let watched = Native.watch() == 1
     let menus = false
     let drops = false
@@ -79,7 +80,9 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
         let slot = if r.window(ui.app.MAIN) is .Some(_) { Native.thumb_ready() } else { 0i32 }
         let thumb = if slot > 0i32 { Native.thumb_take(slot) } else { 0 }
         let state = Native.edit_state()
-        if frame != 0 && state == DONE { a.seen = true }
+        // The first picture, or one that came after it was given up.
+        if frame != 0 && state == DONE && (!a.seen || failed) { a.seen = true; a.unstick() }
+        failed = state == FAILED
         if strip != 0 { a.stripped = true }
         if frame != 0 || strip != 0 || wave != 0 || thumb != 0 {
             let _ = r.with_window(ui.app.MAIN) { mut w =>
@@ -232,6 +235,9 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
             }
         }
 
+        // An edit that couldn't be shown says why, once. What was just asked for has started by now.
+        if a.stage == .Ready && a.stuck is .None && opening is .None && making is .None && joining is .None && Native.edit_state() == FAILED { out.push(.Stuck { why: media_error() }) }
+
         // See how the slow work is getting on.
         if opening is .Some(path) {
             let st = Native.import_state()
@@ -258,11 +264,11 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
         // A storyboard's clip: made first, then opened like any other.
         if joining is .Some(shots) {
             let st = Native.import_state()
-            if st == DONE { out.push(.Built { shots: shots.clone() }); joining = .None } else if st == FAILED { out.push(.Trouble { why: media_error() }); joining = .None }
+            if st == DONE { out.push(.Built { shots: shots.clone() }); joining = .None } else if st == FAILED { out.push(.Stuck { why: media_error() }); joining = .None }
         }
         if making is .Some(shots) {
             let st = Native.board_state()
-            if st == DONE { Native.import_clip(std.bytes.of_str(board_clip())); joining = .Some(shots.clone()); making = .None } else if st == FAILED { out.push(.Trouble { why: media_error() }); making = .None }
+            if st == DONE { Native.import_clip(std.bytes.of_str(board_clip())); joining = .Some(shots.clone()); making = .None } else if st == FAILED { out.push(.Stuck { why: media_error() }); making = .None }
         }
         match poll_plot(mut plotting) {
             .Waiting => {}

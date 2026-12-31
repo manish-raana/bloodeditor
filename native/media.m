@@ -236,7 +236,10 @@ AVURLAsset *be_voice(BEClip *c) {
                 AVAudioUnitEffect *fx = [[AVAudioUnitEffect alloc] initWithAudioComponentDescription:d];
                 [e attachNode:p]; [e attachNode:fx];
                 [e connect:p to:fx format:fmt]; [e connect:fx to:e.mainMixerNode format:fmt];
-                ok = [e enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline format:fmt maximumFrameCount:4096 error:nil] && [e startAndReturnError:nil];
+                ok = [e enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline format:fmt maximumFrameCount:4096 error:nil];
+                // Apple's unit keeps its model in one temporary file for all programs, and replaces a file that another
+                // program left there. A start in that very moment fails, so it is tried again a little later.
+                for (int left = 8; ok && ![e startAndReturnError:nil]; left--) { if (left) usleep(50000 + arc4random_uniform(100000)); else ok = NO; }
                 AudioUnitSetParameter(fx.audioUnit, kAUSoundIsolationParam_WetDryMixPercent, kAudioUnitScope_Global, 0, 100, 0);
                 AudioUnitSetParameter(fx.audioUnit, kAUSoundIsolationParam_SoundToIsolate, kAudioUnitScope_Global, 0, kAUSoundIsolationSoundType_Voice, 0);
                 AVAudioFramePosition late = (AVAudioFramePosition)(fx.AUAudioUnit.latency * 48000 + 0.5), want = in.length, seen = 0, wrote = 0;

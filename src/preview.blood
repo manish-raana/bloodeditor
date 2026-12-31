@@ -74,7 +74,7 @@ priv fn frame(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
                 let st = if s > 1.0 { v.style(ui.Style { scale: s.to_f32(), anchor_x: ((a.mid_x * s - 0.5) / (s - 1.0)).to_f32(), anchor_y: ((a.mid_y * s - 0.5) / (s - 1.0)).to_f32(), ..ui.Style.plain() }) } else { ui.StyleId.none() }
                 v.image_styled("video", ui.Size { w, h }, ui.ImageId.external(slot), st)
             }
-        } else { v.col("wait", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(w, h) }) { mut v => ui.kit.spinner(mut v, "spin", 18.0, rgb(DIM)) } }
+        } else if a.stuck is .None { v.col("wait", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(w, h) }) { mut v => ui.kit.spinner(mut v, "spin", 18.0, rgb(DIM)) } }
         if a.viewing is .Some(_) {
             v.col("viewing", ui.Box { align: .Center, justify: .Center, gap: 0.0, style: filled(mut v, 0u32), ..ui.Box.fixed(w, h) }) { mut v =>
                 if a.big is .Some(b) { v.image("image", ui.Size { w, h }, b.image) } else { ui.kit.spinner(mut v, "spin", 18.0, rgb(DIM)) }
@@ -94,6 +94,15 @@ priv fn frame(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
             }
         }
         if a.typing { typing_box(a, w, h, mut v) }
+        if a.stuck is .Some(_) && !a.seen && a.viewing is .None { no_picture(a, w, h, mut v) }
+    }
+}
+
+/// What the frame holds when the preview couldn't be made. The bar above it says why.
+priv fn no_picture(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
+    v.col("none", ui.Box { align: .Center, justify: .Center, gap: 10.0, ..ui.Box.fixed(w, h) }) { mut v =>
+        small(mut v, "text", "No preview", 12.5, DIM)
+        button(mut v, "again", "Try again", .Quiet, a.stage == .Ready, .Reload)
     }
 }
 

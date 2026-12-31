@@ -112,6 +112,50 @@ test "other trouble while listening doesn't end the listening" {
     assert !a.listening && a.can_edit()
 }
 
+/// The button in the middle of an empty preview.
+priv fn again_at(a: App) -> (f32, f32) { let (w, h) = a.stage(); ((if a.has_side() { SIDE_W } else { 0.0 }) + w / 2.0, a.top_h() + (if a.notice() { 48.0 } else { 0.0 }) + h / 2.0 + 12.0) }
+
+test "a preview that can't be made says why and offers to try again" {
+    let a = talking()
+    a.taped = .Some(1.5)
+    step(mut a, .Stuck { why: "The song can't be found." })
+    assert a.trouble == .Some("The song can't be found.") && a.todo.is_empty() && twins(a) == 0
+    // What was just recorded still gets its end tidied.
+    assert a.taped is .Some(_)
+    let (x, y) = again_at(a)
+    act(mut a, [.Move { x, y }, .Down { x, y }, .Up { x, y }])
+    assert a.trouble is .None && a.stuck is .None && a.todo.any({ d => d is .Load { at: _ } })
+    // While it is being made there is nothing to press, and an old picture stays without the button.
+    a.todo = []
+    act(mut a, [.Move { x, y }, .Down { x, y }, .Up { x, y }])
+    assert a.todo.is_empty()
+    a.seen = true
+    step(mut a, .Stuck { why: "No." })
+    act(mut a, [.Move { x, y }, .Down { x, y }, .Up { x, y }])
+    assert a.stuck is .Some(_) && !a.todo.any({ d => d is .Load { at: _ } })
+}
+
+test "any change makes a failed preview again, and takes back only what was said about it" {
+    let a = talking()
+    step(mut a, .Stuck { why: "No." })
+    step(mut a, .Dismiss)
+    assert a.trouble is .None && a.stuck is .Some(_)
+    step(mut a, .Trouble { why: "Something else." })
+    step(mut a, .Edit { c: .Silence { level: "balanced" }, live: false })
+    assert a.stuck is .None && a.trouble == .Some("Something else.") && a.todo.any({ d => d is .Load { at: _ } })
+    // Another video starts without it.
+    step(mut a, .Stuck { why: "No." })
+    step(mut a, .Opened { session: Session.new("/a/other.mp4", 6.0, 10.0, 10.0), env: [], fps: 30.0 })
+    assert a.stuck is .None
+    // A storyboard whose clip couldn't be put together starts with that again.
+    let b = opened_board()
+    b.built = []
+    b.todo = []
+    step(mut b, .Stuck { why: "The disk is full." })
+    step(mut b, .Reload)
+    assert b.stuck is .None && b.trouble is .None && b.todo.any({ d => d is .Board { shots: _ } })
+}
+
 test "the menu bar offers only what makes sense" {
     let a = begun()
     let bar = a.menu_bar()

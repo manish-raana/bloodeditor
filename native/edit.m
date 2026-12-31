@@ -144,6 +144,8 @@ static CIImage *frame_image(CIImage *im, double t, BELook *k, CGSize r) {
     const Seg *sg = k.segs.bytes; NSUInteger n = k.segs.length / sizeof(Seg), i = 0;
     while (i + 1 < n && t >= sg[i].b) i++;
     CGRect e = im.extent;
+    // A frame that can't be decoded comes as a plain colour without end.
+    if (CGRectIsInfinite(e)) { e = CGRectMake(0, 0, r.width, r.height); im = [im imageByCroppingToRect:e]; }
     im = [im imageByApplyingTransform:CGAffineTransformMakeTranslation(-e.origin.x, -e.origin.y)];
     double W = r.width, H = r.height, kx = W / e.size.width, ky = H / e.size.height;
     // Filling crops what sticks out; same-shape clips fill exactly either way.
@@ -275,6 +277,9 @@ static _Atomic int edit_state; // 0 none, 1 building, 2 ready, 3 failed
 static _Atomic uint64_t edit_gen;
 static double preview_short = 1080;
 static double load_at; // where the edit being built will start; a seek meanwhile moves it
+static double first_due; // since when the first frame of the edit in the player is awaited; 0 once it came
+static double first_asked; static int first_asks; // when it was last asked for, and how often again
+static BOOL first_lost;  // it was given up
 BEEdit *be_current(void) { return current; }
 
 void be_quality(double max_short) { preview_short = max_short; }
@@ -288,6 +293,8 @@ static void load_edit(NSData *json, double at, int32_t preview, BOOL anew) {
         BEClip *c = be_clip();
         uint64_t gen = ++edit_gen;
         BEEdit *now = current;
+        if (first_lost) anew = YES; // the player has nothing to show for the edit it has
+        first_lost = NO;
         if (!anew && preview && now && c && player.currentItem && [d isKindOfClass:NSDictionary.class] && [now.shape isEqual:shape_of(d, c, render_size(c, be_num(d[@"shape"], 0), preview_short))]) {
             now.look = look_of(d, now.render);
             if (set_sound(d, now, stretches(d, c), c)) player.currentItem.audioMix = now.mix;
@@ -326,6 +333,7 @@ static void load_edit(NSData *json, double at, int32_t preview, BOOL anew) {
                 [player replaceCurrentItemWithPlayerItem:it];
                 [player seekToTime:CMTimeMakeWithSeconds(MIN(MAX(load_at, 0), MAX(0, e.duration - 0.05)), 48000) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
                 if (was != 0) player.rate = was;
+                first_due = first_asked = CACurrentMediaTime(); first_asks = 0;
                 edit_state = 2;
             });
         }});
@@ -373,14 +381,31 @@ void be_seek(double t) {
     seek_want = MIN(MAX(t, 0), MAX(0, current.duration - 0.03)); seek_pump();
 }
 
+// Asks for a new edit's first frame again each second while it doesn't come, and fails the edit when there is none. A
+// video that was cut off gives no error: the player says it is ready, ends every seek at once and shows nothing. With one
+// that is only slow the seek takes long, so that one gets more time.
+static void await_first(void) {
+    double now = CACurrentMediaTime();
+    if (!first_due || edit_state != 2 || now - first_asked < 1) return;
+    first_asked = now;
+    AVPlayerItem *it = player.currentItem;
+    BOOL ready = it.status == AVPlayerItemStatusReadyToPlay && !seeking;
+    if (it.status == AVPlayerItemStatusFailed || (ready && first_asks == 5) || now - first_due > 30) {
+        NSString *said = it.error.localizedDescription;
+        be_set_error(said ? [@"This video can't be shown. macOS said: " stringByAppendingString:said] : @"This video shows no picture. The file may be damaged.");
+        edit_state = 3; first_lost = YES;
+    } else if (ready) { first_asks++; be_seek(be_time() + 0.001); }
+}
+
 // The newest frame as a CVPixelBufferRef, or 0 when nothing changed. Valid until the next call.
 uint64_t be_frame(void) {
     @autoreleasepool {
         if (!output) return 0;
         CMTime t = [output itemTimeForHostTime:CACurrentMediaTime()];
-        if (![output hasNewPixelBufferForItemTime:t]) return 0;
-        CVPixelBufferRef p = [output copyPixelBufferForItemTime:t itemTimeForDisplay:NULL];
-        if (!p) return 0;
+        CVPixelBufferRef p = [output hasNewPixelBufferForItemTime:t] ? [output copyPixelBufferForItemTime:t itemTimeForDisplay:NULL] : NULL;
+        if (!p) { await_first(); return 0; }
+        first_due = 0;
+        if (first_lost) { first_lost = NO; edit_state = 2; } // it came after all
         if (frame_buf) CVPixelBufferRelease(frame_buf);
         frame_buf = p;
         return (uint64_t)(uintptr_t)p;
