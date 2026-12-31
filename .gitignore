@@ -1,3 +1,5 @@
 .blood/
 build/
 .DS_Store
+# Films and other promotion, kept on this Mac only
+marketing/

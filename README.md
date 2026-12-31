@@ -1,160 +1,180 @@
-# Blood Editor
+<p align="center">
+  <img src="docs/images/banner.webp" alt="Blood Editor. A video editor you talk to. For Mac, written in Blood." width="100%">
+</p>
 
-A Mac video editor you talk to, written in [Blood](https://blood-lang.org). Drop in a clip of someone talking and say "remove pauses" or "make this bigger". Everything the assistant changes can also be changed by hand, compared and undone.
+Blood Editor is a native Mac app for videos of people talking. Drop in a clip and say what should change: "remove the pauses",
+"make the captions bigger", "remove the background noise". It happens at once, you see what changed, and you can undo it.
 
-## Build and run
+Everything you can ask for can also be done by hand, on the timeline, in the transcript or in Properties.
 
-You need an Apple silicon Mac on macOS 26 or later, Xcode's command line tools, Rust and Blood 0.0.23. The first build downloads a 34 MB speech model and checks it.
+**macOS 26 or later · Apple silicon · MIT license · written in [Blood](https://blood-lang.org/)**
 
-```bash
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset="docs/images/film.avif">
+    <img src="docs/images/film.webp" alt="The launch film. A voice is drawn as a heartbeat line. Asked to remove the pauses, the film closes the gaps and goes from 14 to 7 seconds. Then the noise goes, the captions grow and turn red, and the Blood Editor window shows the same edits." width="100%">
+  </picture>
+</p>
+
+*Our launch film, silent here. The edits, the numbers and the window are the app's own. The heartbeat, the bloodstream and the bar
+with the requests are drawn. [Download it with sound](docs/film.mp4?raw=true) (MP4, 9 MB, generated voice).*
+
+> [!NOTE]
+> **This is the first version, 1.0.0.** There is no ready-made download yet, so you [build it yourself](#install). Recording
+> and spoken requests have been tested with made-up voices and a stand-in for the screen, but not yet with a real microphone.
+
+## What it does
+
+**Does what you ask.** Type a request, or press ⌘J and say it. Everyday requests run on your Mac. For the rest, Blood Editor asks
+Claude Code or Codex, whichever you have, with your own sign-in.
+
+**Shows what changed.** Every request is answered with a before and after, such as "Duration 14.0s → 7.0s". Compare with the original,
+undo, or go back to an earlier version. The clip itself is never changed.
+
+**Cuts by the words.** Select words in the transcript and press Delete. Pauses, filler words and repeats go with one click each.
+
+**Captions every word.** The captions follow the speaker word by word. Start from one of eight looks, then restyle them all at once or
+one at a time.
+
+**Cleans up the sound.** It takes out fans, hiss, traffic and rumble, and evens out quiet and loud passages.
+
+**Adds motion.** Zooms that find the speaker's face, titles, a word standing behind you, a number that counts up, a list that fills in
+as you say it, and an end card.
+
+**Records your screen.** Talk while you show something. Say "scratch that" and the bad take is cut for you. "Zoom in", "add a marker" and
+"stop recording" work too.
+
+**Plans a video before you make it.** Describe it and get a storyboard: a list of shots with captions, and a picture for each. Reorder and
+retime the shots on the timeline, then export them as a video.
+
+**Exports for where it's going.** Reels, Shorts, TikTok, YouTube or your own settings, from 720p to 4K, in H.264, HEVC or ProRes. Add a
+subtitle file if you need one.
+
+<p align="center">
+  <img src="docs/images/window.webp" alt="The Blood Editor window: the video with a red caption, the conversation with the assistant beside it, and below them a timeline with captions, effects, video, sound and music" width="860">
+</p>
+
+## Just say it
+
+<img src="docs/images/chat.webp" alt="A conversation in Blood Editor. Remove the pauses: duration 14.0s to 7.0s. Remove the background noise: off to 80%. Make the captions bigger: size 81 to 97. Make all captions red: white to red, with buttons to compare and undo." width="300" align="right" hspace="16">
+
+These run on your Mac, without an assistant or the internet:
+
+- "Remove the pauses"
+- "Remove filler words"
+- "Make all captions white and 15% bigger"
+- "Move the captions slightly lower"
+- "Remove the background noise"
+- "Make the volume even"
+- "Compare with the original"
+
+For these, it asks Claude Code or Codex:
+
+- "Zoom in when I say Blood Editor"
+- "Keep only the part about what the app does"
+- "Make it vertical for Reels"
+- "Add a title at the start that says Blood Editor"
+
+The assistant can't change anything itself. It answers with a list of changes, and Blood Editor checks each one before making it.
+
+<br clear="right">
+
+## What leaves your Mac
+
+- **Never:** your clip, its sound and what the microphone hears. Speech is turned into words on your Mac, by
+  [TinyASR](https://github.com/dkaraush/tinyasr) or by Apple's own model.
+- **Only when a request needs the assistant:** the request, the words in the clip and when they are said, the settings of the edit, your last
+  few messages, and a picture of any spot you marked. They go to the assistant you picked, through your own account.
+- **Only for a storyboard:** your description goes to the assistant. If you have pictures drawn, the descriptions of the shots and the
+  pictures they build on go to OpenAI, through Codex.
+
+No account, no tracking and no update checks. [The guide](docs/GUIDE.md#what-is-sent) has the full list.
+
+## Install
+
+You need an Apple silicon Mac on macOS 26 or later, and three free tools. If you have one already, skip it.
+
+1. Apple's command line tools:
+
+   ```sh
+   xcode-select --install
+   ```
+
+2. Rust, from [rustup.rs](https://rustup.rs).
+
+3. Blood 0.0.23. [Have a newer Blood?](docs/BUILDING.md#a-newer-blood)
+
+   ```sh
+   curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.23
+   ```
+
+Then get the code and build it. The first build also downloads a 34 MB speech model.
+
+```sh
+git clone https://github.com/manish-raana/bloodeditor.git
+cd bloodeditor
 ./build.sh
 ```
 
-```bash
+```sh
 open "build/Blood Editor.app"
 ```
 
-Common requests, such as "remove pauses", "make all captions white" or "15% bigger", run at once on your Mac. Anything else goes to Claude Code or Codex, whichever you pick, with your own sign-in.
+[Claude Code](https://claude.com/claude-code) and [Codex](https://openai.com/codex) are optional. Without them you have the everyday requests
+and everything you can do by hand. Storyboards need one of them, and their pictures are drawn by Codex with your ChatGPT sign-in.
 
-You can also open a video from the Finder with Open With, or drop it on the window. Neither Claude Code nor Codex is needed to start; the first screen says how to get one.
+## First steps
 
-## Give it to other people
+<p align="center">
+  <img src="docs/images/start.webp" alt="The first screen: What are you editing? Drop a video and describe your edit, or choose Edit a video, Record your screen or Plan a storyboard" width="640">
+</p>
 
-```bash
-./release.sh
+1. **Drop in a video** of someone talking, record your screen, or plan a storyboard.
+2. **Say what should change,** or change it by hand.
+3. **Press ⌘E** to export.
+
+[**The guide**](docs/GUIDE.md) explains every part, with all the shortcuts and what you can say while recording.
+
+Blood Editor also works without its window:
+
+```sh
+"build/Blood Editor.app/Contents/MacOS/bloodeditor" edit talk.mp4 --ask "Remove the pauses" -o out.mp4
 ```
 
-This makes `build/release/Blood Editor VERSION.dmg`. As it stands the image is only good for a test on this Mac. For other people it has to be signed with an Apple Developer ID certificate and notarized by Apple; the top of `release.sh` says how. They need an Apple silicon Mac on macOS 26 or later. There are no automatic updates.
+## How it's built
 
-The version is in `native/Info.plist` and `package.blood`. The licences of everything inside the app are in its `Contents/Resources/Licenses`.
+**Blood decides, Apple's frameworks do the media work.** The window, the timeline, the rules of every edit and the understanding of requests are
+written in [Blood](https://blood-lang.org/). Objective-C and Swift connect it to what macOS offers for video, sound, text and recording.
 
-## Your edits are safe
+| Folder | Language | What's inside |
+|---|---|---|
+| `src/` | Blood | the window, the timeline, the edits and the requests |
+| `native/` | Objective-C and Swift | playing, captions, motion, sound, export and recording |
+| `native/tinyasr/` | Rust | TinyASR, Telegram's speech recognizer |
+| `tests/` | Blood | the tests |
 
-- The clip itself is never changed. Every edit is a version you can go back to.
-- If you move or rename a video, it stays in the list. Click it and say where the file is now. If only the folder changed, opening the file is enough.
-- If a file under the same name is a different length, or its saved edits can't be read, the video starts fresh and the old edits are put aside next to the others, with `.kept` at the end of their name.
-- Quitting while a video is exported or pictures are drawn asks first.
+An edit is a small plan: which words are gone, where the zooms are, how the captions look. The preview and the export are made from the same
+plan by the same code, so what you see is what you get.
 
-## Recording with spoken commands
+[docs/BUILDING.md](docs/BUILDING.md) goes further: how the code is laid out, the tests, and how to make a disk image.
 
-Press Record screen (⌘R) and talk. The main screen and the microphone are recorded; the editor's own window is left out. While you talk you can say:
+## Contributing
 
-| Say | What happens |
-| --- | --- |
-| "Scratch that" | The last take goes. If you start the sentence again, only what you said again is replaced |
-| "Zoom in", "Zoom out" | Zooms in 30% until you say "zoom out", or for the next sentence |
-| "Add a marker" | A marker on the timeline |
-| "Stop recording" | The recording ends and opens |
+Bug reports and pull requests are welcome. Before you send a change, run the tests:
 
-Leave a short pause around a command, so "you can stop recording from the menu" stays an ordinary sentence. The commands are cut, long pauses are shortened and captions are on. All of it is one version, so Undo brings the whole recording back. Recordings are saved in Movies, Blood Editor.
-
-For a video recorded elsewhere, say or press "Follow spoken commands". The commands are in English.
-
-macOS asks for the microphone and the screen the first time. A new build may have to ask again, because the app is only signed for this Mac.
-
-## Storyboards
-
-Plan a video as a list of shots before making it. On the first screen press Storyboard, say what the video is about and how many shots it has, and press Write shot list. Claude (or Codex, whichever you picked) writes what is seen and said in each shot and how long it lasts. It opens as cards on the timeline, so you can play it through with captions right away.
-
-The Draw button at the top of the media panel then makes one still for each shot, and the Draw on a card makes just that one. They are drawn by Codex with your ChatGPT sign-in and count toward your plan's allowance; there is no API key. Each takes a little under a minute, three at a time. A reference picture of the people and the place is drawn first and goes with every shot, so they look the same throughout.
-
-| To | Do this |
-| --- | --- |
-| Change a picture | Edit what it shows in Properties and press Draw again, or select the shot and say "make it a close-up". Only that shot is drawn again |
-| Reorder | Drag a shot along the timeline, or "move shot 4 to the start" |
-| Make it longer or shorter | Drag its right edge, use Length in Properties, or "make shot 2 shorter" |
-| Change what is said | Type it in Properties, or ask |
-| Add, remove | "Add a shot of the boat after shot 3"; Delete |
-
-Titles, zooms, music, markers and export work as on any video, and titles and zooms move with the shot they are on. Undo brings back earlier pictures without drawing them again. The pictures and a `.board` file are in `~/Movies/Blood Editor/`, in a folder with the storyboard's name.
-
-Your description goes to the assistant, and the shot descriptions and reference pictures go to OpenAI. The stills drift slowly; moving video isn't made yet, and lines are shown as captions, not spoken.
-
-## The media panel
-
-The left side shows what the open video is made of. Each card has how often it is used and how long it lasts. Switch between cards and a list, or to **Videos** for everything else you have opened. The first button in the title bar hides the panel.
-
-In a storyboard, a click on a card selects its shot. Under **Not in the video** are the reference, pictures that were replaced and ones you brought in. Click one to see it large, and press Use in shot to put it in; or drag any picture onto a shot on the timeline. **Import** adds your own pictures (PNG, JPEG, HEIC, WebP, TIFF) or a song, and so does dropping them on the window. They are copied into the storyboard's folder.
-
-## Saying a request
-
-Press the microphone beside the message (⌘J) and say what should change. It is sent when you pause. Esc forgets it.
-
-## Speech recognition
-
-[TinyASR](https://github.com/dkaraush/tinyasr) by Telegram turns speech into words, for clips and live, in English, Spanish, Italian and Portuguese. Other languages go to Apple's on-device model, which can also be picked for everything under Properties, Speech recognition. TinyASR is Apache 2.0; `native/tinyasr/WHERE.md` says which version is included and why.
-
-## Cleaning up the sound
-
-Under Properties, Sound:
-
-- **Remove noise** takes out fans, hiss, traffic and room noise with the voice isolation built into macOS. The strength slider blends it with the original; 100% keeps only the voice.
-- **Cut low rumble** takes out what is below 75 Hz.
-- **Even out loudness** lifts quiet passages, lowers loud ones and brings the speech to a target: Social -14 LUFS, Podcast -16, Audiobook -19 or Broadcast -23. Peaks are held below -2 dB.
-
-Or say "remove the background noise", "make the volume even" or "clean up the audio". The recording itself is never changed.
-
-## Motion pieces
-
-Say "make this a Relay reel" or "add motion graphics", or press Aa on the timeline and pick a Type in Properties. Relay is the one style so far, with four pieces: a word behind your head, a number that counts up, a list whose items come in as they are said, and an end card. Each is an ordinary title on the Effects track, so it can be moved, trimmed, restyled and undone. In the text box, rows are separated by " / ".
-
-Pieces come with their own sounds, set a little under the speech. Turn one off in its Properties, set them all under Sound, or say "turn off the sound effects".
-
-## Shortcuts
-
-| Key | What it does |
-| --- | --- |
-| Space, J K L | Play and pause; back, stop, forward |
-| ← → (with Shift) | One frame (ten frames) |
-| ↑ ↓ | Previous or next cut or marker |
-| M | Add a marker, or remove the one there |
-| ⌘B, Delete | Split at the playhead; delete what is selected |
-| Return | Edit the text of the selected caption or title |
-| Option + arrows | Nudge the selected caption or title |
-| ⌘Z, ⇧⌘Z | Undo, redo |
-| ⌘K, ⌘J | Type a request, say a request |
-| ⌘R | Record the screen; stop recording |
-| ⌘E | Export |
-| ⌘0, ⌘+, ⌘− | Fit the timeline, zoom in, zoom out |
-| ⌘N, ⌘O | New video, open a video |
-| Esc | Close, deselect or leave the plain preview |
-| ⌘/ | The list of shortcuts |
-
-Everything is in the menu bar too. Right-click a clip, shot, caption, title, zoom, cut, the music, a picture or a video to see what you can do with it.
-
-## Command line
-
-The same editor without the window. Steps run in order:
-
-```bash
-"build/Blood Editor.app/Contents/MacOS/bloodeditor" edit talk.mp4 --cut-silences --ask "Make all captions white" -o out.mp4
-```
-
-`src/cli.blood` lists every step, including stills, subtitles and the exact timeline as JSON.
-
-## How it works
-
-Request → Claude, Codex or a built-in phrase → a checked list of changes → the plan → one renderer → preview and export.
-
-- `src/plan.blood`: a version of a video is a small plan (words removed, cuts, zooms, caption style). The clip is never changed.
-- `src/cuts.blood`, `src/captions.blood`: turn a plan into pieces of clip and timed captions.
-- `src/quick.blood`, `src/agent.blood`, `src/ops.blood`, `src/changes.blood`: requests with one meaning, asking the assistant, checking and applying its changes, and working out what really changed.
-- `src/app.blood`, `src/hands.blood`, `src/window.blood`: the state, edits made by hand, and the main loop.
-- `src/acts.blood`: the menu bar, the right-click menus and the list of shortcuts, from one list of actions.
-- `src/view.blood` draws the frame. `preview`, `timeline`, `panel`, `transcript`, `inspector`, `sheet` and `home` draw its parts, `theme` holds the colours and controls, and `layout` says where everything is.
-- `native/edit.m`, `native/text.m`, `native/export.m`: build, caption and write the video. Preview and export share the same code, so they match.
-- `src/motion.blood`, `native/motion.m`: what motion pieces are and where they go, and how they are drawn and move. The word behind you uses Apple's person cut-out, a quicker one in the preview than in the export.
-- `native/tone.m`: the clean-up filter that runs while the speech plays, and the loudness measuring behind it (ITU-R BS.1770). What can be chosen is in `src/clean.blood`.
-- `native/sound.m`: the sounds of motion pieces, made from noise and sine waves with the same timings as the drawing. No recordings are used.
-- `native/tiny.swift`, `native/transcribe.swift`: speech to text with TinyASR or Apple's on-device model.
-- `native/record.swift`, `src/record.blood`: recording the screen and hearing requests live. `src/spoken.blood` finds the commands and turns them into changes.
-
-The renderer is AVFoundation, not Bloodshot. Bloodshot should only replace it once a test shows that real footage, captions and exports come out right.
-
-What leaves the Mac: the transcript, the plan, the chat and pictures of spots you mark, sent to the assistant you picked. The clip, its sound and what the microphone hears stay here; only the words of a request are sent. Versions are saved in `~/Library/Application Support/BloodEditor`.
-
-## Test
-
-```bash
+```sh
 blood test
 ```
+
+The most useful help right now is trying what we couldn't:
+
+- recording with a real screen and microphone, and saying requests with ⌘J
+- clips in languages other than English, and clips longer than ten minutes
+- vertical and square storyboards with drawn pictures
+- older Macs, such as an M1
+
+Please keep private footage and transcripts out of issues.
+
+## License
+
+Blood Editor is under the [MIT License](LICENSE). Notices for the software it includes are in [THIRD_PARTY.md](THIRD_PARTY.md).

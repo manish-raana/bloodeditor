@@ -1,9 +1,12 @@
 #!/bin/sh
 # Builds "build/Blood Editor.app". Needs Blood 0.0.23, Rust and Xcode's command line tools (macOS 26 or
-# later). The first build downloads TinyASR's speech model, 34 MB; see native/tinyasr/WHERE.md.
+# later); docs/BUILDING.md says how to get them. The first build downloads Blood's interface packages and
+# TinyASR's speech model, 34 MB; see native/tinyasr/WHERE.md.
 set -e
 cd "$(dirname "$0")"
 PATH="$HOME/.blood/bin:$PATH"
+# The Blood this is written for, also when a newer one is the default.
+export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.23}"
 app="build/Blood Editor.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources" build/tmp
 
@@ -18,6 +21,9 @@ model() {
 }
 model en-es-it-pt.tzf.gz speech.tzf 7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20
 model silero_vad.onnx.gz voice.onnx 4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13
+
+# Downloads only what isn't on this Mac yet.
+blood pkg fetch > /dev/null
 
 # The app and its helpers don't depend on each other.
 blood build bloodeditor.main -o build/tmp/bloodeditor & blood_pid=$!
@@ -40,9 +46,11 @@ cp native/Credits.html "$app/Resources/"
 # The licences of everything that ships inside the app.
 rm -rf "$app/Resources/Licenses" "$app/Resources/TinyASR License.txt"
 mkdir -p "$app/Resources/Licenses"
+cp LICENSE "$app/Resources/Licenses/Blood Editor.txt"
 cp native/licenses/*.txt "$app/Resources/Licenses/"
 cp native/tinyasr/LICENSE "$app/Resources/Licenses/TinyASR.txt"
-tools="$(dirname "$(readlink -f "$(command -v blood)")")"
+tools="$HOME/.blood/toolchains/v$BLOOD_TOOLCHAIN"
+if [ ! -d "$tools" ]; then tools="$(dirname "$(readlink -f "$(command -v blood)")")"; fi
 cp "$tools/LICENSE" "$app/Resources/Licenses/Blood.txt"
 cp "$tools/THIRD-PARTY-NOTICES.md" "$app/Resources/Licenses/Blood third-party notices.md"
 cp "$tools/UNICODE-LICENSE.txt" "$app/Resources/Licenses/Unicode.txt"
