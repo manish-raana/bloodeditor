@@ -38,8 +38,8 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
     let menus = false
     let drops = false
     let cursor = ui.PointerCursor.Default
-    let size = ui.app.Size { w: std.num.clamp(a.settings.space.win_w, 960.0, 3000.0).to_f32(), h: std.num.clamp(a.settings.space.win_h, 640.0, 2000.0).to_f32() }
-    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(ui.app.Size { w: 960.0, h: 640.0 }), close: .Ask } }
+    let size = ui.Size { w: std.num.clamp(a.settings.space.win_w, 960.0, 3000.0).to_f32(), h: std.num.clamp(a.settings.space.win_h, 640.0, 2000.0).to_f32() }
+    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(ui.Size { w: 960.0, h: 640.0 }), close: .Ask } }
     while r.next(mut a, { s, mut sh =>
         sh.window_with(ui.app.MAIN, "Blood Editor", spec)
         sh.on_quit(.Quit)

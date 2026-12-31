@@ -8,6 +8,7 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
         Dep { name: "ui.tokens", source: .Blood },
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
+        Dep { name: "motion", source: .Blood },
     ]
     ffi: Ffi {
         symbols: ["be_*", "blood_mac_set_external_texture"]

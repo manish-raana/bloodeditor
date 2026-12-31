@@ -102,10 +102,10 @@ You need an Apple silicon Mac on macOS 26 or later, and three free tools. If you
 
 2. Rust, from [rustup.rs](https://rustup.rs).
 
-3. Blood 0.0.23. [Have a newer Blood?](docs/BUILDING.md#a-newer-blood)
+3. Blood 0.0.28. [Have a newer Blood?](docs/BUILDING.md#a-newer-blood)
 
    ```sh
-   curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.23
+   curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
    ```
 
 Then get the code and build it. The first build also downloads a 34 MB speech model.

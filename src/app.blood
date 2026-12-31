@@ -711,7 +711,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if caret { if a.page == .Home { cmds.focus(draft_id()) } else if a.tab() == .Assistant { cmds.focus(field_id()) } }
     if a.typing && !was_typing { cmds.focus(typed_id()) }
     if a.naming is .Some(_) && a.naming != was_naming { cmds.focus(name_id()) }
-    if a.session.chat.len() != said { cmds.animate(chat_id(), .Scroll, 1_000_000.0, ui.motion.SETTLE) }
+    if a.session.chat.len() != said { cmds.animate(chat_id(), .Scroll, 1_000_000.0, motion.SETTLE) }
 }
 
 /// Messages that come by themselves and must not close a menu.

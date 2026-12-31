@@ -5,26 +5,26 @@
 - A Mac with Apple silicon and macOS 26 or later
 - Apple's command line tools: `xcode-select --install`. The full Xcode works too
 - [Rust](https://rustup.rs), for the speech recognizer
-- [Blood](https://blood-lang.org/) 0.0.23:
+- [Blood](https://blood-lang.org/) 0.0.28:
 
   ```sh
-  curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.23
+  curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
   ```
 
 It was last built with version 27.2 of the command line tools, Xcode 27.3 and Rust 1.98.
 
 ### A newer Blood
 
-Blood Editor is written for 0.0.23 and hasn't been tried with a newer one. Versions can be installed side by side:
+Blood Editor is written for 0.0.28 and hasn't been tried with a newer one. Versions can be installed side by side:
 
 ```sh
-blood toolchain install 0.0.23
+blood toolchain install 0.0.28
 ```
 
-`build.sh` then uses 0.0.23, whichever version is your default. For other commands, name it in front:
+`build.sh` then uses 0.0.28, whichever version is your default. For other commands, name it in front:
 
 ```sh
-BLOOD_TOOLCHAIN=0.0.23 blood test
+BLOOD_TOOLCHAIN=0.0.28 blood test
 ```
 
 ## Build and run

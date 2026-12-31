@@ -1,12 +1,12 @@
 #!/bin/sh
-# Builds "build/Blood Editor.app". Needs Blood 0.0.23, Rust and Xcode's command line tools (macOS 26 or
+# Builds "build/Blood Editor.app". Needs Blood 0.0.28, Rust and Xcode's command line tools (macOS 26 or
 # later); docs/BUILDING.md says how to get them. The first build downloads Blood's interface packages and
 # TinyASR's speech model, 34 MB; see native/tinyasr/WHERE.md.
 set -e
 cd "$(dirname "$0")"
 PATH="$HOME/.blood/bin:$PATH"
 # The Blood this is written for, also when a newer one is the default.
-export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.23}"
+export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.28}"
 app="build/Blood Editor.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources" build/tmp
 

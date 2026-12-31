@@ -33,7 +33,7 @@ const REGULAR: u8 = 0u8
 const MEDIUM: u8 = 1u8
 const SEMI: u8 = 2u8
 
-fn type_of(pt: f32, face: u8) -> ui.Font { ui.Font { size_pt: pt, face, explicit_face: true, line_height: std.f32.round(pt * 1.42) } }
+fn type_of(pt: f32, face: u8) -> ui.Font { ui.Font { size_pt: pt, face, explicit_face: true } }
 fn ink(mut v: ui.View<Msg>, pt: f32, color: u32) -> ui.StyleId { inked(mut v, pt, REGULAR, color) }
 fn inked(mut v: ui.View<Msg>, pt: f32, face: u8, color: u32) -> ui.StyleId {
     v.style(ui.Style { color: .Some(rgb(color)), font: type_of(pt, face), ..ui.Style.plain() })
