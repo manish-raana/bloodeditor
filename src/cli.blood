@@ -88,7 +88,9 @@ pub fn edit_command(args: [str]) needs { Native, std.sys.Host } fails { Stopped,
     open_clip(path)?
     let env = loudness()
     let dur = Native.duration()
-    let s = Session.reopen(path, dur) ?? Session.new(path, dur, Native.width(), Native.height())
+    let old = Session.reopen(path, dur)
+    if old is .None { if set_aside(path) { say(KEPT) } }
+    let s = old ?? Session.new(path, dur, Native.width(), Native.height())
     say("Opened ${secs(dur)} s, ${s.width.to_u64()}x${s.height.to_u64()}, version ${s.current + 1}")
     if s.words is .None {
         let job = start_listening(path, saved_settings().speech)?

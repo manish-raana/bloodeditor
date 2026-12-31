@@ -328,12 +328,10 @@ test "the media panel lists each shot's picture, then the ones no shot uses" {
 
 test "a picture can be used in another shot, counts there, and undo takes it back" {
     let a = drawn()
-    step(mut a, .UsePicture { path: "/m/River/picture 1.png" })
-    assert a.trouble is .Some(_) && a.session.versions.len() == 1
     step(mut a, .TakeShot { id: 2 })
     assert a.shot_now() == .Some(1) && close_to(a.time, a.plan.shots[0].secs)
     a.todo = []
-    step(mut a, .UsePicture { path: "/m/River/picture 2.png" })
+    step(mut a, .UsePicture { path: "/m/River/picture 2.png", shot: .Some(2) })
     assert a.plan.shots[1].art == "picture 2.png" && paints(a).is_empty() && a.trouble is .None
     assert cards_of(a) == "1_·_The_river:2 3_·_Across:1 Reference:0 Picture_3:0"
     step(mut a, .Undo)
@@ -360,9 +358,9 @@ test "a small picture is kept only while its storyboard is open" {
     step(mut a, .Have { files: ["/m/River/picture 1.png"] })
     assert a.todo.any({ d => d is .Picture { path: _ } })
     a.todo = []
-    step(mut a, .Pictured { path: "/m/Other/picture 1.png", image: ui.ImageId.none() })
+    step(mut a, .Pictured { path: "/m/Other/picture 1.png", image: ui.ImageId.none(), big: false })
     assert a.shown.is_empty() && a.todo.any({ d => d is .DropPictures { images: _ } })
-    step(mut a, .Pictured { path: "/m/River/picture 1.png", image: ui.ImageId.none() })
+    step(mut a, .Pictured { path: "/m/River/picture 1.png", image: ui.ImageId.none(), big: false })
     assert a.shown("/m/River/picture 1.png") is .Some(_)
     step(mut a, .Opened { session: new_board("/m/Sea/Sea.board", river(), "the sea", 1), env: [], fps: 30.0 })
     assert a.shown.is_empty()
@@ -372,4 +370,158 @@ test "a picture dropped where there is no storyboard says what to do" {
     let a = App { codex: true }
     step(mut a, .Chosen { path: "/x/boat.png" })
     assert a.trouble is .Some(_) && a.attached is .None
+}
+
+// MARK: In the real window layout
+
+priv fn take_in(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { update(mut a, move m, mut c); move c }
+/// Plays `steps` through the window as it is drawn.
+priv fn act(mut a: App, move steps: Vec<ui.Input>) {
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 840.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, draw)
+    for s in steps {
+        w.input_with(mut a, s, draw, take_in)
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, draw)
+    }
+}
+/// The middle of the first card under "Not in the video", and of shot `i` on the timeline.
+priv fn spare_at(a: App) -> (f32, f32) { (70.0, a.top_h() + PANEL_TABS_H + 39.0 + 10.0 + 212.0 + 110.0) }
+priv fn shot_at_x(a: App, i: u64) -> (f32, f32) { let c = a.pieces[i]; (NAMES_W + a.x_of(c.at + 1.0), a.top_h() + a.body_h() + TOOLS_H + a.tracks().video.y + 20.0) }
+/// With the properties of shot `i` open.
+priv fn editing(mut a: App, i: u64) { a.settings.space.tab = "properties"; a.settings.space.panel = true; press(mut a, i) }
+
+test "a click on a picture no shot uses shows it large and changes nothing" {
+    let a = drawn()
+    let (x, y) = spare_at(a)
+    act(mut a, [.Move { x, y }, .Down { x, y }, .Up { x, y }])
+    assert a.viewing == .Some("/m/River/picture 1.png") && a.session.versions.len() == 1
+    assert a.todo.any({ d => d == .BigPicture { path: "/m/River/picture 1.png", w: 1600, h: 900 } })
+    // A picture that comes too late, or for another file, is let go of.
+    step(mut a, .Pictured { path: "/m/River/picture 2.png", image: ui.ImageId.none(), big: true })
+    assert a.big is .None
+    step(mut a, .Pictured { path: "/m/River/picture 1.png", image: ui.ImageId.none(), big: true })
+    assert a.big is .Some(_)
+    a.todo = []
+    step(mut a, .Escape)
+    assert a.viewing is .None && a.big is .None && a.todo.any({ d => d is .DropPictures { images: _ } })
+    // The button puts it in the shot at the playhead without one being selected.
+    step(mut a, .ViewPicture { path: "/m/River/picture 1.png" })
+    step(mut a, .UsePicture { path: "/m/River/picture 1.png", shot: .None })
+    assert a.plan.shots[0].art == "picture 1.png" && a.viewing is .None && a.shot_now() == .Some(0)
+}
+
+test "a picture dragged onto a shot goes into that shot, and undo takes it back" {
+    let a = drawn()
+    let (x, y) = spare_at(a)
+    let (tx, ty) = shot_at_x(a, 1)
+    act(mut a, [.Move { x, y }, .Down { x, y }, .Move { x: x + 40.0, y: y + 40.0 }, .Move { x: tx, y: ty }])
+    assert a.held is .Some(_) && a.shot_under(tx, ty) == .Some(2) && a.session.versions.len() == 1
+    a.held = .None
+    act(mut a, [.Move { x, y }, .Down { x, y }, .Move { x: x + 40.0, y: y + 40.0 }, .Move { x: tx, y: ty }, .Up { x: tx, y: ty }])
+    assert a.held is .None && a.viewing is .None
+    assert a.plan.shots[1].art == "picture 1.png" && a.shot_now() == .Some(1) && paints(a).is_empty() && a.session.versions.len() == 2
+    step(mut a, .Undo)
+    assert a.plan.shots[1].art == "picture 3.png"
+}
+
+test "a picture dropped anywhere else changes nothing" {
+    let a = drawn()
+    let (x, y) = spare_at(a)
+    act(mut a, [.Move { x, y }, .Down { x, y }, .Move { x: x + 40.0, y: y + 10.0 }, .Move { x: 600.0, y: 200.0 }, .Up { x: 600.0, y: 200.0 }])
+    assert a.held is .None && a.viewing is .None && a.session.versions.len() == 1
+    let (tx, ty) = shot_at_x(a, 2)
+    // The track names, the ruler and what is above it aren't shots.
+    assert a.shot_under(20.0, ty) is .None && a.shot_under(tx, a.top_h() + a.body_h() + 10.0) is .None && a.shot_under(tx, ty) == .Some(3)
+}
+
+test "the media panel draws one picture or all of them, whichever tab is open" {
+    let a = opened()
+    assert a.draws_in_shelf()
+    // The card's own button, in the middle of the first picture.
+    let (x, y): (f32, f32) = (10.0 + 61.0, a.top_h() + PANEL_TABS_H + 39.0 + 67.0 + 10.0 + 38.0)
+    act(mut a, [.Move { x, y }, .Down { x, y }, .Up { x, y }])
+    let list = paints(a)
+    assert list.len() == 2 && list[0].path.ends_with("picture 1.png") && list[1].path.ends_with("picture 2.png") && a.pick is .None
+    assert a.undrawn() == 2 && a.draws_in_shelf()
+    // With the panel away, the assistant has the button.
+    a.settings.space.side = false
+    assert a.draws() && !a.draws_in_shelf()
+    let b = drawn()
+    assert !b.draws()
+}
+
+test "a shot's description is drawn as it was typed, and only when asked" {
+    let a = drawn()
+    editing(mut a, 1)
+    assert a.see.value == "Close-up of Ben's boot on a stone" && !a.see_changed()
+    let (x, y) = (1280.0 - a.panel_w() + 60.0, a.top_h() + PANEL_TABS_H + 14.0 + 26.0 + 4.0 + 28.0)
+    act(mut a, [.Down { x, y }, .Up { x, y }, .Key { key: .End }, .Commit { text: ", seen from above in the rain, with the far bank out of focus behind it" }])
+    assert a.writing == .See && a.see_changed() && a.see.value.ends_with("behind it") && a.session.versions.len() == 1 && paints(a).is_empty()
+    // It waits while another shot is selected.
+    press(mut a, 2)
+    assert !a.see_changed() && a.see.value == "Wide: both on the far bank" && paints(a).is_empty()
+    press(mut a, 1)
+    assert a.see_changed() && a.see.value.ends_with("behind it")
+    // A line being typed isn't lost when the picture is drawn again.
+    a.line.set("One stone, then another.")
+    step(mut a, .Seen)
+    let list = paints(a)
+    assert list.len() == 1 && list[0].prompt.contains("in the rain") && a.plan.shots[1].see.ends_with("behind it") && !a.see_changed()
+    assert a.line.value == "One stone, then another." && a.unseen.is_empty()
+    step(mut a, .Undo)
+    assert a.see.value == "Close-up of Ben's boot on a stone" && !a.see_changed()
+    a.see.set("Something else")
+    step(mut a, .Unsee)
+    assert !a.see_changed()
+}
+
+test "a long text can be walked through line by line and marked with the pointer" {
+    let a = drawn()
+    editing(mut a, 0)
+    let long = "Wide and from above: Tom and Ben stand hand in hand at a slow green river, looking for the first stone, while the morning mist still hangs between the trees on the other side"
+    step(mut a, .Unsee)
+    a.see.set(long)
+    let (x, y) = (1280.0 - a.panel_w() + 60.0, a.top_h() + PANEL_TABS_H + 14.0 + 26.0 + 4.0 + 28.0)
+    act(mut a, [.Down { x, y }, .Up { x, y }])
+    let first = a.see.selection.caret
+    assert a.writing == .See && first > 0 && first < 60
+    act(mut a, [.Down { x, y }, .Up { x, y }, .Key { key: .Down }])
+    let second = a.see.selection.caret
+    assert second > first && a.time == 0.6
+    act(mut a, [.Down { x, y }, .Up { x, y }, .Key { key: .Down }, .Key { key: .Up }])
+    assert a.see.selection.caret + 1 >= first && a.see.selection.caret <= first + 1
+    act(mut a, [.Down { x, y }, .Up { x, y }, .Key { key: .Up }])
+    assert a.see.selection.caret == 0
+    act(mut a, [.Down { x, y }, .Move { x: x + 30.0, y: y + 19.0 }, .Up { x: x + 30.0, y: y + 19.0 }])
+    assert a.see.selection.anchor == first && a.see.selection.caret > second
+}
+
+/// How many things share their name with a neighbour. A press on one of those can go to the other.
+priv fn twins(a: App) -> u64 {
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 840.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, draw)
+    let d = w.slab.v.decl
+    let n: u64 = 0
+    for i in 0..d.id.len() { if !d.id[i].is_none() { for j in i + 1..d.id.len() { if d.id[i] == d.id[j] && d.parent[i] == d.parent[j] { n += 1 } } } }
+    n
+}
+test "everything on screen has a name of its own" {
+    let a = drawn()
+    for tab in ["assistant", "transcript", "properties"] {
+        a.settings.space.tab = tab.clone()
+        for list in [false, true] { a.settings.space.list = list; assert twins(a) == 0 }
+    }
+    press(mut a, 1)
+    a.see.set("Something else that is long enough to need more than one line in the panel, so it wraps")
+    assert twins(a) == 0
+    step(mut a, .ViewPicture { path: "/m/River/picture 1.png" })
+    let (x, y) = shot_at_x(a, 1)
+    a.held = .Some(Held { path: "/m/River/picture 1.png", x, y })
+    assert twins(a) == 0
+    let b = opened()
+    assert twins(b) == 0
+    b.page = .Home
+    assert twins(b) == 0
 }

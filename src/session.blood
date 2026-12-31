@@ -114,6 +114,35 @@ pub fn Session.reopen(path: str, duration: f64) -> Option<Session> needs { std.s
     if off > 0.05 || off < -0.05 { .None } else { .Some(s) }
 }
 
+/// Moves what was saved for `path` out of the way instead of writing over it: edits that can't be read,
+/// or that belong to a file which is a different length now. True when there was something.
+pub fn set_aside(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let from = file_for(path)
+    let there = try { std.sys.Fs.exists(from)? } catch { _ => false }
+    if !there { return false }
+    for n in 1..1000u64 {
+        let to = "$from.kept${if n == 1 { "" } else { " $n" }}"
+        let used = try { std.sys.Fs.exists(to)? } catch { _ => true }
+        if used { continue }
+        return try { std.sys.Fs.rename(from, to)?; true } catch { _ => false }
+    }
+    false
+}
+pub const KEPT: str = "The edits saved for this video didn't fit it: the file is a different length now, or they couldn't be read. It starts fresh, and the old edits are kept in Library, Application Support, BloodEditor, projects."
+
+/// The edits of a video whose file is somewhere else now. They belong to `to` from here on.
+pub fn follow_move(from: str, to: str) -> Option<Session> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(s) = Session.saved(from) else { return .None }
+    if from == to { return .Some(s) }
+    let _ = set_aside(to)
+    s.path = to.clone()
+    s.hidden = false
+    try { s.save()? } catch { _ => return .None }
+    // Only once the edits are safe under their new name.
+    let _ = try { std.sys.Fs.remove(file_for(from))? } catch { _ => () }
+    .Some(s)
+}
+
 /// A file's name without its folder and ending.
 pub fn stem(path: str) -> str {
     let parts = path.split("/")

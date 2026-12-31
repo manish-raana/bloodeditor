@@ -12,9 +12,24 @@ fn center(a: App, mut v: ui.View<Msg>) {
             let (fw, fh) = a.video_size()
             v.col("mid", ui.Box { align: .Center, gap: 0.0, pad: ui.Insets { top: std.f32.floor((sh - fh) / 2.0) }, ..ui.Box.fixed(sw, sh) }) { mut v => frame(a, fw, fh, mut v) }
             // The tools sit beside a tall video, and over a wide one only while the pointer is there.
-            if (sw - fw) / 2.0 > 300.0 || over || a.menu == .Aspect || a.menu == .Scale || a.menu == .Quality { stage_tools(a, sw, mut v) }
+            if a.viewing is .Some(path) { viewing_bar(a, path, sw, sh, mut v) }
+            else if (sw - fw) / 2.0 > 300.0 || over || a.menu == .Aspect || a.menu == .Scale || a.menu == .Quality { stage_tools(a, sw, mut v) }
         }
         playback(a, w, mut v)
+    }
+}
+
+/// What the picture shown large is, and where it can go.
+priv fn viewing_bar(a: App, path: str, sw: f32, sh: f32, mut v: ui.View<Msg>) {
+    let w = std.num.min(sw - 24.0, 400.0)
+    v.col("viewing-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.floor((sw - w) / 2.0), top: std.num.max(sh - 56.0, 0.0) } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(tint(RAISED, 0.96)), border_w: 1.0, border: .Some(rgb(EDGE)), radius: 9.0, ..ui.Style.plain() })
+        v.row("bar", ui.Box { gap: 8.0, align: .Center, style: st, pad: ui.Insets { left: 14.0, right: 8.0 }, ..ui.Box.fixed(w, 42.0) }) { mut v =>
+            fitted(mut v, "name", a.picture_name(path), w - 192.0, 13.0, MEDIUM, INK)
+            push(mut v, "push")
+            if a.shot_here() is .Some(i) { button_h(mut v, "use", "Use in shot ${i + 1}", .Main, a.can_edit(), 28.0, .UsePicture { path: path.clone(), shot: .Some(a.plan.shots[i].id) }) }
+            tool_of(mut v, "close", "xmark", "Close (Esc)", 26.0, 10.0, false, true, .PutAway)
+        }
     }
 }
 
@@ -60,7 +75,12 @@ priv fn frame(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
                 v.image_styled("video", ui.Size { w, h }, ui.ImageId.external(slot), st)
             }
         } else { v.col("wait", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(w, h) }) { mut v => ui.kit.spinner(mut v, "spin", 18.0, rgb(DIM)) } }
-        v.stack("over", ui.Box.fixed(w, h)) { mut v => overlay(a, w, h, mut v) }
+        if a.viewing is .Some(_) {
+            v.col("viewing", ui.Box { align: .Center, justify: .Center, gap: 0.0, style: filled(mut v, 0u32), ..ui.Box.fixed(w, h) }) { mut v =>
+                if a.big is .Some(b) { v.image("image", ui.Size { w, h }, b.image) } else { ui.kit.spinner(mut v, "spin", 18.0, rgb(DIM)) }
+            }
+            v.decorative()
+        } else { v.stack("over", ui.Box.fixed(w, h)) { mut v => overlay(a, w, h, mut v) } }
         v.rect("touch", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()), ..ui.Style.plain() }), ..ui.Box.fixed(w, h) })
         v.on_input { move ev =>
             let (x, y) = ((ev.x / w).to_f64(), (ev.y / h).to_f64())

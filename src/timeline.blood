@@ -151,6 +151,12 @@ priv fn lanes(a: App, mut v: ui.View<Msg>) {
             box_at(mut v, "marker", i, x - 4.0, 2.0, 8.0, 11.0, rounded(mut v, GREEN, 2.0))
         }
         for i in 0..a.marks.len() { let x = a.x_of(a.marks[i].out); if x >= 0.0 && x <= w { box_at(mut v, "mark", i, x - 1.0, 0.0, 2.0, tr.h, filled(mut v, GOLD)) } }
+        // The shot a dragged picture would go into.
+        if a.held is .Some(h) { if a.shot_under(h.x, h.y) is .Some(id) { if shot_index(a.plan.shots, id) is .Some(i) {
+            let s = shot_span(a.plan.shots, i)
+            let (x0, x1) = (std.num.max(a.x_of(s.a), 0.0), std.num.min(a.x_of(s.b), w))
+            box_at(mut v, "drop", 0, x0, tr.video.y, x1 - x0, tr.video.h, v.style(ui.Style { bg: .Some(tint(PICKED, 0.28)), border_w: 2.0, border: .Some(rgb(PICKED)), radius: 5.0, ..ui.Style.plain() }))
+        } } }
         if a.snap_at is .Some(t) { box_at(mut v, "snap", 0, a.x_of(t) - 0.5, 0.0, 1.0, tr.h, filled(mut v, PICKED)) }
         let x = a.x_of(a.time)
         if x >= -6.0 && x <= w + 6.0 {
@@ -204,15 +210,22 @@ priv fn block(mut v: ui.View<Msg>, key: str, i: u64, x: f32, r: Track, wide: f32
 
 priv fn caption_lane(a: App, r: Track, w: f32, mut v: ui.View<Msg>) {
     let drawn: u64 = 0
-    for i in 0..a.lines.len() {
+    let next: u64 = 0
+    while next < a.lines.len() {
+        let i = next
+        next += 1
         let l = a.lines[i]
         let x = a.x_of(l.a)
         let wide = ((l.b - l.a) * a.pps()).to_f32()
         if x + wide < 0.0 { continue }
-        if x > w || drawn > 220 { break }
+        if x > w || drawn > 600 { break }
         drawn += 1
-        let on = if a.pick is .Caption { word } { word >= l.word && word <= l.last } else { false }
-        let now = a.time >= l.a && a.time < l.b
+        // On a long video they are slivers. Ones that touch are drawn as one, so all of it shows.
+        let last = l.last
+        let end = l.b
+        if wide < 6.0 { while next < a.lines.len() && a.x_of(a.lines[next].a) < x + wide + 1.5 && wide < 24.0 { last = a.lines[next].last; end = a.lines[next].b; wide = ((end - l.a) * a.pps()).to_f32(); next += 1 } }
+        let on = if a.pick is .Caption { word } { word >= l.word && word <= last } else { false }
+        let now = a.time >= l.a && a.time < end
         block(mut v, "line", i, x, r, wide - 1.5, w, l.text, tint(GOLD, if now { 0.40 } else { 0.20 }), if now { 0xFBEBC8u32 } else { 0xD9C08Eu32 }, on)
     }
     if a.lines.is_empty() && a.stage == .Ready {
@@ -242,13 +255,11 @@ priv fn clip_lanes(a: App, tr: Tracks, w: f32, mut v: ui.View<Msg>) {
         if ui.ExternalSlot.new(WAVE_SLOT) is .Some(slot) { v.col("wave", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: tr.audio.y } }) { mut v => v.image("image", ui.Size { w, h: tr.audio.h }, ui.ImageId.external(slot)) } ; v.decorative() }
     }
     let strip = a.strip_h()
-    let drawn: u64 = 0
     for i in 0..a.pieces.len() {
         let c = a.pieces[i]
         let (x0, x1) = (a.x_of(c.at), a.x_of(c.at + c.b - c.a))
         if x1 < 0.0 { continue }
-        if x0 > w || drawn > 240 { break }
-        drawn += 1
+        if x0 > w { break }
         if a.stripped && strip > 0.0 { clip_name(a.card_name(i, c), i, c.b - c.a, x0, std.num.min(x1, w), tr.video.y, strip, mut v) }
         if a.is_picked(c) {
             let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 2.0, border: .Some(rgb(INK)), radius: 5.0, ..ui.Style.plain() })
@@ -265,7 +276,7 @@ priv fn clip_lanes(a: App, tr: Tracks, w: f32, mut v: ui.View<Msg>) {
         if x < -4.0 || x > w + 4.0 { continue }
         let on = if a.pick is .Cut { a: from, b } { a.gaps[i].a < b && a.gaps[i].b > from } else { false }
         if x - last < 5.0 && !on { continue }
-        if flags > 200 { break }
+        if flags > 600 { break }
         flags += 1
         last = x
         box_at(mut v, "flag", i, std.num.clamp(x - 4.0, 0.0, w - 8.0), tr.video.y - 1.0, 8.0, if on { FLAG_H + 2.0 } else { 7.0 }, rounded(mut v, if on { INK } else { NOTCH }, 2.0))

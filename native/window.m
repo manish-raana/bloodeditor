@@ -93,3 +93,126 @@ void be_full(int32_t on) {
     }
 }
 int32_t be_open(const uint8_t *path, size_t n) { @autoreleasepool { return [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:be_str(path, n)]] ? 0 : -1; } }
+
+// MARK: Right-clicks, files opened from the Finder, and the menu bar
+
+// The toolkit only passes on the left button, so the others are caught before it sees them.
+static NSPoint asked_at; static BOOL asked;
+static NSMutableArray<NSString *> *opened;
+static void open_urls(id self, SEL _c, NSApplication *app, NSArray<NSURL *> *urls) {
+    for (NSURL *u in urls) if (u.isFileURL) [opened addObject:u.path];
+}
+// Before anything runs, because a file double-clicked in the Finder is handed over while the app starts.
+__attribute__((constructor)) static void hear_files(void) {
+    opened = [NSMutableArray array];
+    Class c = objc_getClass("UiAppDelegate");
+    if (c) class_replaceMethod(c, @selector(application:openURLs:), (IMP)open_urls, "v@:@@");
+}
+// Called until it says yes.
+int32_t be_watch(void) {
+    static BOOL watching;
+    @autoreleasepool {
+        if (!watching && NSApp) {
+            watching = YES;
+            static BOOL held;
+            [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseDown | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp handler:^NSEvent *(NSEvent *e) {
+                if (e.type == NSEventTypeLeftMouseUp) { BOOL mine = held; held = NO; return mine ? nil : e; }
+                if (e.type == NSEventTypeLeftMouseDown && !(e.modifierFlags & NSEventModifierFlagControl)) return e;
+                NSWindow *w = main_window();
+                if (!w || e.window != w) return e;
+                NSPoint p = [w.contentView convertPoint:e.locationInWindow fromView:nil];
+                asked_at = NSMakePoint(p.x, w.contentView.isFlipped ? p.y : w.contentView.bounds.size.height - p.y);
+                asked = YES;
+                held = e.type == NSEventTypeLeftMouseDown;
+                return nil;
+            }];
+        }
+        return watching;
+    }
+}
+int32_t be_right_click(double *out, size_t n) { if (!asked || n < 2) return 0; asked = NO; out[0] = asked_at.x; out[1] = asked_at.y; return 1; }
+uint64_t be_take_opened(uint8_t *out, size_t cap) {
+    @autoreleasepool { if (!opened.count) return 0; size_t n = be_copy(opened[0], out, cap); [opened removeObjectAtIndex:0]; return n; }
+}
+
+static uint64_t rows_on, rows_ticked; static int row_picked = -1;
+@interface BEMenus : NSObject <NSMenuDelegate, NSMenuItemValidation>
+@end
+@implementation BEMenus
+- (void)pick:(NSMenuItem *)i { row_picked = (int)i.tag; }
+- (BOOL)validateMenuItem:(NSMenuItem *)i {
+    i.state = (rows_ticked >> i.tag) & 1 ? NSControlStateValueOn : NSControlStateValueOff;
+    return (rows_on >> i.tag) & 1;
+}
+// The menus only show the shortcuts. The window acts on them, because it knows whether text is being typed.
+- (BOOL)menuHasKeyEquivalent:(NSMenu *)m forEvent:(NSEvent *)e target:(id *)to action:(SEL *)what {
+    const NSEventModifierFlags all = NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl | NSEventModifierFlagFunction;
+    for (NSMenuItem *i in m.itemArray) {
+        if (i.target == self || !i.keyEquivalent.length || !i.action) continue;
+        if ([i.keyEquivalent isEqualToString:e.charactersIgnoringModifiers.lowercaseString] && (i.keyEquivalentModifierMask & all) == (e.modifierFlags & all)) { *to = i.target; *what = i.action; return YES; }
+    }
+    return NO;
+}
+@end
+
+static void set_keys(NSMenuItem *i, NSString *k) {
+    NSEventModifierFlags f = 0;
+    while (k.length > 1) {
+        unichar c = [k characterAtIndex:0];
+        if (c == 0x2318) f |= NSEventModifierFlagCommand; else if (c == 0x21E7) f |= NSEventModifierFlagShift; else if (c == 0x2325) f |= NSEventModifierFlagOption; else break;
+        k = [k substringFromIndex:1];
+    }
+    NSDictionary *named = @{@"Space": @" ", @"⌫": @"\b", @"↩": @"\r", @"−": @"-",
+        @"←": [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey], @"→": [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey],
+        @"↑": [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey], @"↓": [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey]};
+    i.keyEquivalent = named[k] ?: k.lowercaseString;
+    i.keyEquivalentModifierMask = f;
+}
+
+// Adds the menus described in `json` to the ones the toolkit made. Returns 1 once they are there.
+int32_t be_menus(const uint8_t *json, size_t n) {
+    static BEMenus *it;
+    @autoreleasepool {
+        NSMenu *bar = NSApp.mainMenu;
+        if (it) return 1;
+        if (bar.numberOfItems < 2) return 0;
+        NSArray *all = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:n] options:0 error:nil];
+        if (![all isKindOfClass:NSArray.class]) return 0;
+        it = [BEMenus new];
+        int tag = 0;
+        NSInteger at = 1; // after the app's own menu
+        for (NSDictionary *d in all) {
+            NSString *title = d[@"title"];
+            NSMenuItem *top = [bar itemWithTitle:title];
+            if (!top) for (NSMenuItem *i in bar.itemArray) if ([i.submenu.title isEqualToString:title]) top = i;
+            NSMenu *menu = top.submenu;
+            if (!menu) {
+                menu = [[NSMenu alloc] initWithTitle:title];
+                top = [[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:@""];
+                top.submenu = menu;
+                if ([title isEqualToString:@"Help"]) [bar addItem:top]; else [bar insertItem:top atIndex:MIN(at, bar.numberOfItems)];
+            }
+            at = MAX(at, [bar indexOfItem:top] + 1);
+            // Edit stays right after File.
+            if ([title isEqualToString:@"File"]) for (NSMenuItem *i in bar.itemArray) if ([i.submenu.title isEqualToString:@"Edit"]) at = MAX(at, [bar indexOfItem:i] + 1);
+            for (NSDictionary *r in d[@"rows"]) {
+                NSString *label = r[@"t"];
+                if (!label.length) { if (menu.numberOfItems) [menu addItem:NSMenuItem.separatorItem]; tag++; continue; }
+                NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:label action:@selector(pick:) keyEquivalent:@""];
+                set_keys(i, r[@"k"]);
+                i.target = it; i.tag = tag++;
+                [menu addItem:i];
+            }
+            menu.delegate = it;
+            if ([title isEqualToString:@"Help"]) NSApp.helpMenu = menu;
+        }
+        NSMenu *app = bar.itemArray[0].submenu;
+        if (app && ![app.itemArray.firstObject.title hasPrefix:@"About"]) {
+            [app insertItem:[[NSMenuItem alloc] initWithTitle:@"About Blood Editor" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""] atIndex:0];
+            [app insertItem:NSMenuItem.separatorItem atIndex:1];
+        }
+        return 1;
+    }
+}
+void be_menu_rows(uint64_t on, uint64_t ticked) { rows_on = on; rows_ticked = ticked; }
+int32_t be_menu_take(void) { int n = row_picked; row_picked = -1; return n; }

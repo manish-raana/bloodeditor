@@ -1,0 +1,327 @@
+/// What the menu bar, the right-click menus and the list of shortcuts offer. Each action is written
+/// down once, with its name, its shortcut and whether it makes sense right now.
+namespace bloodeditor
+
+/// A row of a menu. One without a label is a line.
+pub struct Act { label: str, keys: str = "", msg: Msg, on: bool = true, ticked: bool = false, danger: bool = false }
+pub struct Group { title: str, acts: Vec<Act> }
+
+priv fn line_act() -> Act { Act { label: "", msg: .Tick } }
+
+/// What the pointer is over in the media panel or on the first screen.
+@derive(Eq, Show)
+pub enum Thing { Nothing, File { path: str }, Video { path: str } }
+
+/// What a right-click was on.
+@derive(Eq, Show)
+pub enum Pressed { Picked, Card { what: Thing } }
+
+// MARK: The menu bar
+
+/// The app's own menus. The Mac adds the ones every app has. Names never change while the app runs,
+/// only what is on and what is ticked.
+pub fn App.menu_bar(a: App) -> Vec<Group> {
+    let open = a.page == .Edit && a.stage == .Ready && !a.session.path.is_empty()
+    let board = !a.plan.shots.is_empty()
+    let can = open && a.can_edit()
+    let clear = !a.is_covered()
+    let idle = a.taping == .No && a.stage != .Opening && !a.is_busy() && clear
+    let free = open && clear && a.asking is .None && !a.listening
+    let tab = a.settings.space.panel && !a.alone
+    [
+        Group { title: "File", acts: [
+            Act { label: "New Video", keys: "⌘N", msg: .NewVideo, on: clear }
+            Act { label: "New Storyboard", msg: .Storyboard { on: true }, on: idle }
+            Act { label: "Open…", keys: "⌘O", msg: .PickClip, on: idle }
+            Act { label: "Record Screen", keys: "⌘R", msg: .Record, on: clear && (idle || a.taping != .No), ticked: a.taping is .On { since: _, said: _ } }
+            line_act()
+            Act { label: "Add Music…", msg: .PickSong, on: can && clear }
+            Act { label: "Import Pictures…", msg: .Import, on: can && clear && board }
+            line_act()
+            Act { label: "Export…", keys: "⌘E", msg: .Exporter { on: true }, on: open && clear && (!a.is_busy() || a.saving is .Running { done: _ }) }
+            Act { label: "Show in Finder", msg: .RevealFile { path: a.session.path.clone() }, on: open }
+            Act { label: "Close Video", msg: .CloseTab { path: a.session.path.clone() }, on: open && idle }
+        ] }
+        Group { title: "Clip", acts: [
+            Act { label: "Undo Change", keys: "⌘Z", msg: .Undo, on: free && a.session.undo_to() is .Some(_) }
+            Act { label: "Redo Change", keys: "⇧⌘Z", msg: .Redo, on: free && !a.session.ahead.is_empty() }
+            line_act()
+            Act { label: "Split at Playhead", keys: "⌘B", msg: .Split, on: can && clear && !board }
+            Act { label: "Delete Selection", keys: "⌫", msg: .Delete, on: can && clear && a.pick != .None && !(a.pick is .Cut { a: _, b: _ }) }
+            Act { label: "Bring Back What Was Cut", msg: .Restore, on: can && clear && a.pick is .Cut { a: _, b: _ } }
+            line_act()
+            Act { label: "Add Title", msg: .AddTitle, on: can && clear }
+            Act { label: "Add Zoom", msg: .AddZoom, on: can && clear }
+            Act { label: "Add or Remove Marker", keys: "M", msg: .Marker, on: can && clear }
+            line_act()
+            Act { label: "Remove Pauses", msg: .Edit { c: .Silence { level: "balanced" }, live: false }, on: can && clear && a.loose.pauses > 0 }
+            Act { label: "Remove Filler Words", msg: .Tidy { op: "remove_fillers" }, on: can && clear && a.loose.fillers > 0 }
+            Act { label: "Remove Repeats", msg: .Tidy { op: "remove_repeats" }, on: can && clear && a.loose.repeats > 0 }
+            line_act()
+            Act { label: "Captions", msg: .Captions, on: can && clear, ticked: open && a.plan.style.show }
+        ] }
+        Group { title: "Playback", acts: [
+            Act { label: "Play or Pause", keys: "Space", msg: .PlayPause, on: open && clear }
+            line_act()
+            Act { label: "Back One Frame", keys: "←", msg: .Frame { by: -1.0 }, on: open && clear }
+            Act { label: "Forward One Frame", keys: "→", msg: .Frame { by: 1.0 }, on: open && clear }
+            Act { label: "Previous Cut or Marker", keys: "↑", msg: .Skip { on: false }, on: open && clear }
+            Act { label: "Next Cut or Marker", keys: "↓", msg: .Skip { on: true }, on: open && clear }
+            Act { label: "Go to Start", msg: .Seek { t: 0.0 }, on: open && clear }
+            Act { label: "Go to End", msg: .Seek { t: a.length }, on: open && clear }
+        ] }
+        Group { title: "View", acts: [
+            line_act()
+            Act { label: "Media Panel", msg: .Library, on: open && clear, ticked: open && a.has_side() }
+            Act { label: "Side Panel", msg: .Panel, on: open && clear, ticked: open && tab }
+            Act { label: "Assistant", keys: "⌘K", msg: .Focus, on: open && clear, ticked: open && tab && a.tab() == .Assistant }
+            Act { label: "Transcript", msg: .Show { tab: .Transcript }, on: open && clear, ticked: open && tab && a.tab() == .Transcript }
+            Act { label: "Properties", msg: .Show { tab: .Properties }, on: open && clear, ticked: open && tab && a.tab() == .Properties }
+            Act { label: "Just the Preview", msg: .Alone { on: !a.alone }, on: open && clear, ticked: open && a.alone }
+            line_act()
+            Act { label: "Fit the Timeline", keys: "⌘0", msg: .Fit, on: open && clear }
+            Act { label: "Zoom In", keys: "⌘+", msg: .Zoom { by: 1.4 }, on: open && clear }
+            Act { label: "Zoom Out", keys: "⌘−", msg: .Zoom { by: 1.0 / 1.4 }, on: open && clear }
+        ] }
+        Group { title: "Help", acts: [
+            Act { label: "Keyboard Shortcuts", keys: "⌘/", msg: .Shortcuts { on: true }, on: clear }
+            Act { label: "Say a Request", keys: "⌘J", msg: .Talk, on: clear }
+        ] }
+    ]
+}
+
+@derive(std.Json)
+struct BarRow { t: str, k: str }
+@derive(std.Json)
+struct BarMenu { title: str, rows: Vec<BarRow> }
+
+/// The menus as the Mac's side of the app reads them, and one bit for each row that is on, or ticked.
+pub fn menu_wire(bar: [Group]) -> str { std.json.encode([BarMenu { title: g.title.clone(), rows: [BarRow { t: r.label.clone(), k: r.keys.clone() } for r in g.acts] } for g in bar]) }
+pub fn menu_bits(bar: [Group]) -> (u64, u64) {
+    let on: u64 = 0
+    let ticked: u64 = 0
+    let bit: u64 = 1
+    for g in bar { for r in g.acts { if r.on && !r.label.is_empty() { on += bit }; if r.ticked { ticked += bit }; bit = bit.wrapping_mul(2) } }
+    (on, ticked)
+}
+/// What row `n` does, counting every row of every menu. Nothing when it makes no sense right now.
+pub fn menu_pick(bar: [Group], n: u64) -> Option<Msg> {
+    let i: u64 = 0
+    for g in bar { for r in g.acts { if i == n { return if r.on && !r.label.is_empty() { .Some(r.msg.clone()) } else { .None } }; i += 1 } }
+    .None
+}
+
+// MARK: Right-click menus
+
+/// A dialog is over the window, so nothing behind it should be reachable.
+pub fn App.is_covered(a: App) -> bool { a.exporting || a.quitting || a.helping }
+
+/// Opens the menu for what is at `x`, `y` in the window. On the timeline that is selected first, like
+/// a click would, so the menu is about what is lit.
+fn right_click(mut a: App, x: f32, y: f32) {
+    if a.is_covered() || a.stage == .Opening { return }
+    a.spot_x = x
+    a.spot_y = y
+    let top = a.top_h() + a.body_h() + TOOLS_H
+    if a.page == .Edit && a.timeline_h() > 0.0 && y >= top {
+        if a.stage != .Ready || x < NAMES_W || x > NAMES_W + a.lane_w() { return }
+        if a.typing { a.typing = false }
+        a.stop_playing()
+        let at = x - NAMES_W
+        let here = a.on_frame(a.t_of(at))
+        match a.hit(at, y - top) {
+            .None | .Ruler => { a.pick = .None; a.seek(here) }
+            .Caption { i } => { a.pick = .Caption { word: a.lines[i].word }; a.only = a.plan.looks.any({ l => l.word >= a.lines[i].word && l.word <= a.lines[i].last }); a.seek(here) }
+            .Clip { i } | .Edge { i, left: _ } => {
+                a.seek(here)
+                if a.plan.shots.is_empty() {
+                    let s = piece_span(a.pieces[i])
+                    // Several selected clips stay selected.
+                    if !(a.pick is .Clips { spans } && spans.contains(s)) { a.pick = .Clips { spans: [s] } }
+                } else if a.shot_of(a.pieces[i]) is .Some(id) { a.take_shot(id) }
+            }
+            .Cut { i } => { a.pick = .Cut { a: a.gaps[i].a, b: a.gaps[i].b } }
+            .Title { i } | .TitleEdge { i, left: _ } => { a.pick = .Title { a: a.plan.titles[i].a } }
+            .Zoom { i } | .ZoomEdge { i, left: _ } => { a.pick = .Zoom { a: a.plan.zooms[i].a } }
+            .Song => { a.pick = .Song }
+        }
+        a.asked = .Picked
+        a.menu = .Context
+        return
+    }
+    if a.under == .Nothing { return }
+    a.asked = .Card { what: a.under.clone() }
+    if !a.context().is_empty() { a.menu = .Context }
+}
+
+/// The rows of the open right-click menu.
+pub fn App.context(a: App) -> Vec<Act> { match a.asked { .Picked => a.on_timeline(), .Card { what } => a.on_card(what) } }
+
+priv fn App.on_timeline(a: App) -> Vec<Act> {
+    let can = a.can_edit()
+    let more = Act { label: "Properties", msg: .Show { tab: .Properties } }
+    match a.pick {
+        .Clips { spans } => [
+            Act { label: "Split here", keys: "⌘B", msg: .Split, on: can }
+            Act { label: "Zoom in on this", msg: .AddZoom, on: can }
+            Act { label: "Add a title here", msg: .AddTitle, on: can }
+            Act { label: "Add or remove a marker", keys: "M", msg: .Marker, on: can }
+            line_act()
+            Act { label: if spans.len() > 1 { "Cut these out" } else { "Cut this out" }, keys: "⌫", msg: .Delete, on: can, danger: true }
+        ]
+        .Shot { id } => {
+            let i = shot_index(a.plan.shots, id) ?? 0
+            let there = i < a.plan.shots.len() && a.is_drawn(a.plan.shots[i].art)
+            let out: Vec<Act> = [Act { label: "Edit what it shows and says", msg: .Show { tab: .Properties } }]
+            if a.codex { out.push(Act { label: if there { "Draw again" } else { "Draw the picture" }, msg: if there { .Redraw } else { .PaintShot { id } }, on: can && a.painting.is_empty() }) }
+            out.push(line_act())
+            out.push(Act { label: "Move earlier", msg: .Reorder { on: false }, on: can && i > 0 })
+            out.push(Act { label: "Move later", msg: .Reorder { on: true }, on: can && i + 1 < a.plan.shots.len() })
+            out.push(line_act())
+            out.push(Act { label: "Delete this shot", keys: "⌫", msg: .Delete, on: can && a.plan.shots.len() > 1, danger: true })
+            out
+        }
+        .Caption { word: _ } => [
+            Act { label: "Edit the text", keys: "↩", msg: .Type, on: can }
+            more
+            line_act()
+            Act { label: "Hide this caption", keys: "⌫", msg: .Delete, on: can, danger: true }
+        ]
+        .Title { a: _ } => [
+            Act { label: "Edit the text", keys: "↩", msg: .Type, on: can }
+            more
+            line_act()
+            Act { label: "Delete", keys: "⌫", msg: .Delete, on: can, danger: true }
+        ]
+        .Zoom { a: _ } => [more, line_act(), Act { label: "Remove this zoom", keys: "⌫", msg: .Delete, on: can, danger: true }]
+        .Cut { a: _, b: _ } => [Act { label: "Bring this back", msg: .Restore, on: can }]
+        .Song => [
+            Act { label: if a.plan.music is .Some(m) && m.muted { "Turn the music on" } else { "Turn the music off" }, msg: .MuteSong, on: can }
+            more
+            line_act()
+            Act { label: "Remove the music", keys: "⌫", msg: .Delete, on: can, danger: true }
+        ]
+        _ => [
+            Act { label: "Add a title here", msg: .AddTitle, on: can }
+            Act { label: "Zoom in here", msg: .AddZoom, on: can }
+            Act { label: "Add or remove a marker", keys: "M", msg: .Marker, on: can }
+            line_act()
+            Act { label: "Fit the timeline", keys: "⌘0", msg: .Fit, on: !a.is_fit() }
+        ]
+    }
+}
+
+priv fn App.on_card(a: App, what: Thing) -> Vec<Act> {
+    match what {
+        .Nothing => []
+        .Video { path } => {
+            let gone = a.library.any({ it => it.path == path && it.missing })
+            if !a.library.any({ it => it.path == path }) { return [] }
+            [
+                Act { label: if gone { "Find the file…" } else { "Open" }, msg: .OpenClip { path: path.clone() }, on: !a.is_busy() || path == a.session.path }
+                Act { label: "Show in Finder", msg: .RevealFile { path: path.clone() }, on: !gone }
+                line_act()
+                Act { label: "Take off the list", msg: .Forget { path: path.clone() }, danger: true }
+            ]
+        }
+        .File { path } => {
+            let found = [m.clone() for m in a.media() if m.path == path]
+            if found.is_empty() { return [] }
+            let m = found[0].clone()
+            let there = m.song || a.plan.shots.is_empty() || a.have.any({ p => p == path })
+            let out: Vec<Act> = []
+            if m.song { out.push(Act { label: "Select it on the timeline", msg: .TakeSong }) }
+            if m.shot is .Some(id) { out.push(Act { label: "Go to this shot", msg: .TakeShot { id } }); if !there && a.codex { out.push(Act { label: "Draw the picture", msg: .PaintShot { id }, on: a.can_edit() && a.painting.is_empty() }) } }
+            if there && !m.song && !a.plan.shots.is_empty() { out.push(Act { label: "See it large", msg: .ViewPicture { path: path.clone() } }) }
+            if m.uses == 0 && a.shot_here() is .Some(i) { out.push(Act { label: "Use in shot ${i + 1}", msg: .UsePicture { path: path.clone(), shot: .None }, on: a.can_edit() }) }
+            out.push(Act { label: "Show in Finder", msg: .RevealFile { path: path.clone() }, on: there })
+            if m.song { out.push(line_act()); out.push(Act { label: "Remove the music", msg: .DropSong, on: a.can_edit(), danger: true }) }
+            out
+        }
+    }
+}
+
+const CONTEXT_W: f32 = 236.0
+const CONTEXT_ROW: f32 = 28.0
+const CONTEXT_LINE: f32 = 9.0
+/// Where the right-click menu goes: at the pointer, but inside the window.
+pub fn App.context_at(a: App) -> (f32, f32, f32) {
+    let h: f32 = 10.0
+    for r in a.context() { h += if r.label.is_empty() { CONTEXT_LINE } else { CONTEXT_ROW } }
+    (std.num.clamp(a.spot_x, 8.0, std.num.max(a.win_w - CONTEXT_W - 8.0, 8.0)), std.num.clamp(a.spot_y, 8.0, std.num.max(a.win_h - h - 8.0, 8.0)), CONTEXT_W)
+}
+
+fn context_rows(a: App, mut v: ui.View<Msg>) {
+    let rows = a.context()
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if r.label.is_empty() { v.col_at("gap", i, ui.Box { h: .Fixed { pt: CONTEXT_LINE }, justify: .Center }) { mut v => rule_across(mut v, "line") }; continue }
+        let st = v.style(ui.Style { overlay: true, bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(if r.on { PRESS } else { RAISED })), radius: 5.0, ..ui.Style.plain() })
+        v.row_at("act", i, ui.Box { h: .Fixed { pt: CONTEXT_ROW }, gap: 8.0, align: .Center, style: st, pad: ui.Insets { left: 10.0, right: 10.0 } }) { mut v =>
+            small(mut v, "label", r.label, 13.0, if !r.on { FAINT } else if r.danger { RED_HOVER } else { INK })
+            push(mut v, "push")
+            if !r.keys.is_empty() { small(mut v, "keys", r.keys, 12.0, FAINT) }
+        }
+        v.on_click(if r.on { r.msg.clone() } else { .Tick })
+        if !r.on { v.describe(ui.DISABLED, "") }
+    }
+}
+
+/// Lets the window know that the pointer is over the card just drawn, for a right-click on it.
+fn known_as(mut v: ui.View<Msg>, a: App, what: Thing) {
+    let here = a.under == what
+    v.on_input { move ev => match ev.kind {
+        .Move => if here { .Pass } else { .Send(.Under { what: what.clone() }) }
+        .Leave => if here { .Send(.Under { what: .Nothing }) } else { .Pass }
+        _ => .Pass
+    } }
+}
+
+// MARK: Shortcuts
+
+/// Every shortcut, by what it is for.
+pub fn shortcuts() -> Vec<(str, Vec<(str, str)>)> {
+    [
+        ("Play", [("Space", "Play or pause"), ("J  K  L", "Back, stop, forward"), ("←  →", "One frame; ten with Shift"), ("↑  ↓", "Previous or next cut or marker"), ("Home  End", "Start or end of the video")])
+        ("Edit", [("⌘Z  ⇧⌘Z", "Undo, redo"), ("⌘B", "Split at the playhead"), ("⌫", "Delete what is selected"), ("↩", "Edit the selected caption or title"), ("⌥ arrows", "Move the selected caption or title"), ("M", "Add or remove a marker")])
+        ("Ask", [("⌘K", "Type a request"), ("⌘J", "Say a request")])
+        ("Video", [("⌘N", "New video"), ("⌘O", "Open a video"), ("⌘R", "Record the screen, or stop"), ("⌘E", "Export")])
+        ("Look", [("⌘0", "Fit the timeline"), ("⌘+  ⌘−", "Zoom the timeline"), ("Esc", "Close, deselect or leave"), ("⌘/", "This list")])
+    ]
+}
+
+fn shortcut_sheet(a: App, mut v: ui.View<Msg>) {
+    dialog(a, "keys-area", 640.0, mut v) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
+            v.text("title", "Keyboard shortcuts", inked(mut v, 16.0, SEMI, INK))
+            push(mut v, "push")
+            tool_of(mut v, "close", "xmark", "Close (Esc)", 26.0, 11.0, false, true, .Shortcuts { on: false })
+        }
+        drop_by(mut v, "g0", 8.0)
+        let all = shortcuts()
+        v.row("columns", ui.Box { gap: 28.0, align: .Start, h: .Hug }) { mut v =>
+            for c in 0..2u64 {
+                v.col_at("column", c, ui.Box { w: .Fixed { pt: 286.0 }, h: .Hug, gap: 0.0 }) { mut v =>
+                    // Playing and editing on the left, the rest on the right.
+                    let from: u64 = if c == 0 { 0 } else { 2 }
+                    let to: u64 = if c == 0 { 2 } else { all.len() }
+                    for k in from..to {
+                        let (title, rows) = all[k]
+                        v.col_at("part", k, ui.Box { gap: 0.0, h: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                            v.row("name", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center }) { mut v => bold(mut v, "t", title, 12.0, DIM) }
+                            for i in 0..rows.len() {
+                                let (keys, what) = rows[i]
+                                v.row_at("key", i, ui.Box { h: .Fixed { pt: 25.0 }, gap: 10.0, align: .Center }) { mut v =>
+                                    v.row("keys", ui.Box { w: .Fixed { pt: 78.0 }, h: .Fixed { pt: 20.0 }, align: .Center }) { mut v => bold(mut v, "t", keys, 12.5, INK) }
+                                    small(mut v, "what", what, 12.5, SOFT)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        drop_by(mut v, "g1", 12.0)
+        v.text_box("tip", "Right-click a clip, a caption or a picture to see what you can do with it.", .Fill, .Hug, ink(mut v, 12.5, FAINT))
+    }
+}

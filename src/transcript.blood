@@ -5,7 +5,7 @@ namespace bloodeditor
 fn transcript(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
     v.col("transcript", ui.Box { gap: 0.0, pad: ui.Insets { left: 1.0, top: PANEL_TABS_H }, ..ui.Box.fixed(w + 1.0, h) }) { mut v =>
         let .Some(words) = a.session.words else { v.col("wait", ui.Box { pad: ui.Insets.all(18.0) }) { mut v => waiting(mut v, "hearing", "Listening to your video") }; return }
-        if words.is_empty() { v.col("none", ui.Box { pad: ui.Insets.all(18.0) }) { mut v => v.text_box("text", "I couldn't hear any speech in this video, so there is no transcript.", .Fill, .Hug, ink(mut v, 13.0, DIM)) }; return }
+        if words.is_empty() { v.col("none", ui.Box { gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v => v.text_box("text", "I couldn't hear any speech in this video, so there is no transcript. If someone does speak in it, try again, or pick the other speech recognition under Properties first.", .Fill, .Hug, ink(mut v, 13.0, DIM)); if a.plan.shots.is_empty() { button(mut v, "again", "Listen again", .Quiet, a.stage == .Ready && a.asking is .None, .Relisten) } }; return }
         v.row("search", ui.Box { gap: 2.0, align: .Center, pad: ui.Insets { left: 12.0, right: 8.0 }, ..ui.Box.fixed(w, 40.0) }) { mut v =>
             v.text_field("find", "Search the transcript", a.look, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: field_style(mut v, a.look.value.is_empty(), 12.0) }, { move change => .Look { change } })
             if !a.look.value.trim().is_empty() {

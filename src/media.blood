@@ -33,8 +33,9 @@ pub extern service Native {
     fn sample(slot: i32, style: [u8]) = "be_sample"
     fn thumb_ready() -> i32 = "be_thumb_ready"
     fn thumb_take(slot: i32) -> u64 = "be_thumb_take"
-    fn card(path: [u8]) = "be_card"
+    fn card(path: [u8], w: i32, h: i32) = "be_card"
     fn card_next(mut out: [u8]) -> u64 = "be_card_next"
+    fn card_size() -> u64 = "be_card_size"
     fn card_take(mut out: [u8]) -> i32 = "be_card_take"
     fn keep_picture(from: [u8], to: [u8]) -> i32 = "be_keep_picture"
     fn title_hole(from: f64, drag_from: f64, drag_to: f64) = "be_title_hole"
@@ -55,6 +56,12 @@ pub extern service Native {
     fn board_state() -> i32 = "be_board_state"
     fn board_path(mut out: [u8]) -> u64 = "be_board_path"
     fn pump(seconds: f64) = "be_pump"
+    fn watch() -> i32 = "be_watch"
+    fn right_click(mut out: [f64]) -> i32 = "be_right_click"
+    fn take_opened(mut out: [u8]) -> u64 = "be_take_opened"
+    fn menus(json: [u8]) -> i32 = "be_menus"
+    fn menu_rows(on: u64, ticked: u64) = "be_menu_rows"
+    fn menu_take() -> i32 = "be_menu_take"
 }
 
 /// Where an import, a loaded edit or an export has got to.
@@ -84,20 +91,32 @@ pub fn board_clip() -> str needs { Native } {
     text_from(buf, n)
 }
 
-/// The next picture the media panel asked for, if one is ready: its file and its pixels.
-pub fn next_card() -> Option<(str, Vec<u8>)> needs { Native } {
+/// A picture made for the window: its file, its pixels and its size.
+pub struct Printed { path: str, px: Vec<u8>, w: u64, h: u64 }
+
+/// The next picture that was asked for, if one is ready.
+pub fn next_card() -> Option<Printed> needs { Native } {
     let buf = Vec.filled<u8>(4096, 0u8)
     let n = Native.card_next(mut buf)
     if n == 0 { return .None }
-    let px = Vec.filled<u8>(CARD_PX_W * CARD_PX_H * 4, 0u8)
+    let size = Native.card_size()
+    let (w, h) = (size >> 32, size & 0xFFFFFFFF)
+    let px = Vec.filled<u8>(w * h * 4, 0u8)
     if Native.card_take(mut px) == 0 { return .None }
-    .Some((text_from(buf, n), px))
+    .Some(Printed { path: text_from(buf, n), px, w, h })
 }
 
 /// A movie dropped on the window since the last call.
 pub fn dropped_file() -> Option<str> needs { Native } {
     let buf = Vec.filled<u8>(4096, 0u8)
     let n = Native.take_drop(mut buf)
+    if n == 0 { .None } else { .Some(text_from(buf, n)) }
+}
+
+/// A file opened from the Finder since the last call.
+pub fn opened_file() -> Option<str> needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0u8)
+    let n = Native.take_opened(mut buf)
     if n == 0 { .None } else { .Some(text_from(buf, n)) }
 }
 

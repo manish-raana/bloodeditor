@@ -22,6 +22,8 @@ pub struct Shown { path: str, image: ui.ImageId }
 /// The size of these pictures in pixels.
 pub const CARD_PX_W: u64 = 320
 pub const CARD_PX_H: u64 = 200
+/// The longer side of one shown large.
+const BIG_PX: f64 = 1600.0
 
 pub fn is_picture(path: str) -> bool {
     for e in [".png", ".jpg", ".jpeg", ".heic", ".webp", ".tif", ".tiff"] { if lower(path).ends_with(e) { return true } }
@@ -74,18 +76,43 @@ pub fn App.shown(a: App, path: str) -> Option<ui.ImageId> {
 /// Whether the panel has a use for a picture of `path`.
 pub fn App.wants(a: App, path: str) -> bool { path == a.session.path || a.have.any({ p => p == path }) }
 
-/// Shows picture `path` in the selected shot instead of its own.
-fn App.use_picture(mut a: App, path: str) {
+/// The selected shot's place in the list, or that of the one at the playhead.
+pub fn App.shot_here(a: App) -> Option<u64> { if a.shot_now() is .Some(i) { .Some(i) } else { shot_at(a.plan.shots, std.num.min(a.time, a.length - 0.01)) } }
+
+/// Shows picture `path` in the shot called `id`, or the one at the playhead, instead of its own.
+fn App.use_picture(mut a: App, path: str, id: Option<u64>) {
     if !a.can_edit() || a.plan.shots.is_empty() { return }
-    let .Some(i) = a.shot_now() else { a.trouble = .Some("Select a shot on the timeline first, then click the picture to use in it."); return }
     let p = a.session.plan()
+    let .Some(i) = (if id is .Some(k) { shot_index(p.shots, k) } else { a.shot_here() }) else { return }
     let shots = p.shots.clone()
-    shots[i].art = file_name(path)
-    shots[i].was = ""
-    p.retake(move shots)
-    a.trouble = .None
-    let _ = a.commit(move p)
+    let shot = shots[i].id
+    if shots[i].art != file_name(path) {
+        shots[i].art = file_name(path)
+        shots[i].was = ""
+        p.retake(move shots)
+        a.trouble = .None
+        let _ = a.commit(move p)
+    }
+    // The shot it went into is the one to look at.
+    step(mut a, .TakeShot { id: shot })
 }
+
+/// Shows picture `path` large, cropped as it would be in the video.
+fn App.view_picture(mut a: App, path: str) {
+    if a.viewing == .Some(path.clone()) || !a.have.any({ p => p == path }) { return }
+    a.put_away()
+    a.stop_playing()
+    let shape = std.num.clamp(a.plan.shape(a.session.width, a.session.height), 0.2, 5.0)
+    let (w, h): (f64, f64) = if shape >= 1.0 { (BIG_PX, BIG_PX / shape) } else { (BIG_PX * shape, BIG_PX) }
+    a.viewing = .Some(path.clone())
+    a.todo.push(.BigPicture { path: path.clone(), w: (w + 0.5).to_u64(), h: (h + 0.5).to_u64() })
+}
+fn App.put_away(mut a: App) {
+    a.viewing = .None
+    if std.mem.take(mut a.big) is .Some(b) { a.todo.push(.DropPictures { images: [b.image] }) }
+}
+/// What the media panel calls picture `path`.
+pub fn App.picture_name(a: App, path: str) -> str { for m in a.media() { if m.path == path { return m.name.clone() } }; stem(path) }
 
 // MARK: Drawing
 
@@ -126,7 +153,14 @@ fn shelf(a: App, mut v: ui.View<Msg>) {
                     v.text_field("find", "Search videos", a.find, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: field_style(mut v, a.find.value.is_empty(), 12.0) }, { move change => .Find { change } })
                 }
                 v.scroll("videos", ui.Box { gap: 0.0, pad: ui.Insets.all(PAD), ..ui.Box.fixed(w, room - 38.0) }) { mut v => video_shelf(a, mut v) }
-            } else { v.scroll("media", ui.Box { gap: 0.0, pad: ui.Insets.all(PAD), ..ui.Box.fixed(w, room) }) { mut v => media_shelf(a, all, mut v) } }
+            } else {
+                let bar: f32 = if a.draws_in_shelf() { 67.0 } else { 0.0 }
+                if bar > 0.0 {
+                    v.col("draw-area", ui.Box { gap: 0.0, pad: ui.Insets { top: 9.0 }, ..ui.Box.fixed(w, bar - 1.0) }) { mut v => drawing(a, w, mut v) }
+                    rule_across(mut v, "r3")
+                }
+                v.scroll("media", ui.Box { gap: 0.0, pad: ui.Insets.all(PAD), ..ui.Box.fixed(w, room - bar) }) { mut v => media_shelf(a, all, mut v) }
+            }
         }
         rule_down(mut v, "edge", h)
     }
@@ -157,25 +191,26 @@ priv fn media_shelf(a: App, all: [Media], mut v: ui.View<Msg>) {
     media_list(a, "used", used, mut v)
     if spare.is_empty() { return }
     drop_by(mut v, "g1", 8.0)
-    bold(mut v, "spare", "Not in the video", 12.0, SOFT)
+    bold(mut v, "spare-label", "Not in the video", 12.0, SOFT)
     drop_by(mut v, "g2", 2.0)
-    v.text_box("hint", if a.shot_now() is .Some(i) { "Click one to use it in shot ${i + 1}." } else { "Select a shot, then click one to use it." }, .Fill, .Hug, ink(mut v, 11.5, FAINT))
+    v.text_box("hint", "Click one to see it large. Drag it onto a shot to use it there.", .Fill, .Hug, ink(mut v, 11.5, FAINT))
     drop_by(mut v, "g3", 8.0)
     media_list(a, "spare", spare, mut v)
 }
 
 priv fn media_list(a: App, key: str, list: [Media], mut v: ui.View<Msg>) {
     v.col(key, ui.Box { gap: if a.settings.space.list { 2.0 } else { GAP } }) { mut v =>
-        if a.settings.space.list { for i in 0..list.len { let m = list[i]; line(mut v, i, media_on(a, m), media_face(a, m), m.name, media_note(m), media_msg(m)) }; return }
+        if a.settings.space.list { for i in 0..list.len { let m = list[i]; line(a, .File { path: m.path.clone() }, mut v, i, media_on(a, m), media_face(a, m), m.name, media_note(m), media_hold(a, m), a.held is .Some(_), media_draw(a, m), media_msg(m)) }; return }
         let i: u64 = 0
         while i < list.len {
-            v.row_at("pair", i, ui.Box { gap: GAP, h: .Hug }) { mut v => for k in i..std.num.min(i + 2, list.len) { let m = list[k]; tile(mut v, k, media_on(a, m), media_face(a, m), m.name, m.uses, m.secs, media_msg(m)) } }
+            v.row_at("pair", i, ui.Box { gap: GAP, h: .Hug }) { mut v => for k in i..std.num.min(i + 2, list.len) { let m = list[k]; tile(a, .File { path: m.path.clone() }, mut v, k, media_on(a, m), media_face(a, m), m.name, m.uses, m.secs, media_hold(a, m), a.held is .Some(_), media_draw(a, m), media_msg(m)) } }
             i += 2
         }
     }
 }
 priv fn media_on(a: App, m: Media) -> bool {
     if m.song { return a.pick is .Song }
+    if a.viewing is .Some(p) { return p == m.path }
     if a.shot_now() is .Some(i) { a.session.art_path(a.plan.shots[i].art) == m.path } else { false }
 }
 priv fn media_face(a: App, m: Media) -> Front {
@@ -184,21 +219,30 @@ priv fn media_face(a: App, m: Media) -> Front {
     if a.painting.any({ p => p == m.path }) || a.wants(m.path) { .Busy } else { .Symbol { name: "photo" } }
 }
 priv fn media_note(m: Media) -> str { if m.uses == 0 { "Not in the video" } else if m.uses == 1 { short_clock(m.secs) } else { "${short_clock(m.secs)} · used ${m.uses} times" } }
-priv fn media_msg(m: Media) -> Msg { if m.song { .TakeSong } else if m.uses == 0 { .UsePicture { path: m.path.clone() } } else if m.shot is .Some(id) { .TakeShot { id } } else { .Seek { t: 0.0 } } }
+priv fn media_msg(m: Media) -> Msg { if m.song { .TakeSong } else if m.uses == 0 { .ViewPicture { path: m.path.clone() } } else if m.shot is .Some(id) { .TakeShot { id } } else { .Seek { t: 0.0 } } }
+
+/// The picture a card can be dragged by; empty for what stays put.
+priv fn media_hold(a: App, m: Media) -> str { if !m.song && a.have.any({ p => p == m.path }) { m.path.clone() } else { "" } }
+/// The shot whose picture a card can have drawn, when there is none yet.
+priv fn media_draw(a: App, m: Media) -> Option<u64> { if m.uses > 0 && a.codex && a.can_edit() && m.shot is .Some(_) && !a.have.any({ p => p == m.path }) && !a.painting.any({ p => p == m.path }) { m.shot } else { .None } }
+/// Whether the pictures still to draw are counted in the media panel. If not, the assistant does it.
+fn App.draws_in_shelf(a: App) -> bool { a.has_side() && !a.settings.space.videos && a.draws() }
+/// Whether any picture is missing or on its way.
+fn App.draws(a: App) -> bool { !a.painting.is_empty() || a.undrawn() > 0 }
 
 priv fn video_shelf(a: App, mut v: ui.View<Msg>) {
     let list = [i for i in 0..a.library.len() if matches(a.library[i].title, a.find.value)]
     if list.is_empty() { small(mut v, "none", if a.library.is_empty() { "No videos yet" } else { "Nothing called that" }, 12.0, FAINT); return }
     v.col("all", ui.Box { gap: if a.settings.space.list { 2.0 } else { GAP } }) { mut v =>
-        if a.settings.space.list { for i in 0..list.len() { let it = a.library[list[i]]; line(mut v, i, it.path == a.session.path, video_face(a, it), it.title, "${short_clock(it.length)} · ${ago(a.now, it.edited)}", .OpenClip { path: it.path.clone() }) }; return }
+        if a.settings.space.list { for i in 0..list.len() { let it = a.library[list[i]]; line(a, .Video { path: it.path.clone() }, mut v, i, it.path == a.session.path, video_face(a, it), it.title, if it.missing { "Moved? Click to find it" } else { "${short_clock(it.length)} · ${ago(a.now, it.edited)}" }, "", false, .None, .OpenClip { path: it.path.clone() }) }; return }
         let i: u64 = 0
         while i < list.len() {
-            v.row_at("pair", i, ui.Box { gap: GAP, h: .Hug }) { mut v => for k in i..std.num.min(i + 2, list.len()) { let it = a.library[list[k]]; tile(mut v, k, it.path == a.session.path, video_face(a, it), it.title, 0, it.length, .OpenClip { path: it.path.clone() }) } }
+            v.row_at("pair", i, ui.Box { gap: GAP, h: .Hug }) { mut v => for k in i..std.num.min(i + 2, list.len()) { let it = a.library[list[k]]; tile(a, .Video { path: it.path.clone() }, mut v, k, it.path == a.session.path, video_face(a, it), it.title, 0, it.length, "", false, .None, .OpenClip { path: it.path.clone() }) } }
             i += 2
         }
     }
 }
-priv fn video_face(a: App, it: Item) -> Front { if a.opening == .Some(it.path.clone()) { .Busy } else if it.slot > 0u32 { .Slot { n: it.slot } } else { .Symbol { name: "film" } } }
+priv fn video_face(a: App, it: Item) -> Front { if a.opening == .Some(it.path.clone()) { .Busy } else if it.missing { .Symbol { name: "questionmark.folder" } } else if it.slot > 0u32 { .Slot { n: it.slot } } else { .Symbol { name: "film" } } }
 
 priv fn front(mut v: ui.View<Msg>, f: Front, w: f32, h: f32, radius: f32) {
     match f {
@@ -210,21 +254,35 @@ priv fn front(mut v: ui.View<Msg>, f: Front, w: f32, h: f32, radius: f32) {
 }
 
 /// A picture with its name under it, how often it is used at its top left and how long at its bottom right.
-priv fn tile(mut v: ui.View<Msg>, i: u64, on: bool, f: Front, name: str, uses: u64, secs: f64, move msg: Msg) {
+priv fn tile(a: App, what: Thing, mut v: ui.View<Msg>, i: u64, on: bool, f: Front, name: str, uses: u64, secs: f64, hold: str, held: bool, draw: Option<u64>, move msg: Msg) {
     let st = v.style(ui.Style { bg: .Some(rgb(if on { LIT_BED } else { RAISED })), hover_bg: .Some(rgb(if on { LIT_BED } else { HOVER })), border_w: 1.0, border: .Some(rgb(if on { PICKED } else { LINE })), radius: 7.0, clip_children: true, ..ui.Style.plain() })
     v.col_at("tile", i, ui.Box { gap: 0.0, style: st, pad: ui.Insets.all(1.0), ..ui.Box.fixed(TILE_W, TILE_H + 26.0) }) { mut v =>
         let w = TILE_W - 2.0
         v.stack("frame", ui.Box.fixed(w, TILE_H)) { mut v =>
-            front(mut v, f, w, TILE_H, 6.0)
+            if draw is .Some(_) { v.rect("still", ui.Box { style: rounded(mut v, WORK, 6.0), ..ui.Box.fixed(w, TILE_H) }) } else { front(mut v, f, w, TILE_H, 6.0) }
             v.col("over", ui.Box { gap: 0.0, pad: ui.Insets.all(5.0), ..ui.Box.fixed(w, TILE_H) }) { mut v =>
                 v.row("top", ui.Box { h: .Fixed { pt: 16.0 } }) { mut v => if uses > 0 { tag(mut v, "uses", "film", "$uses") } }
                 v.spacer("fill", .Fixed { pt: 1.0 }, .Fill)
                 v.row("low", ui.Box { h: .Fixed { pt: 16.0 } }) { mut v => push(mut v, "push"); if secs > 0.0 { tag(mut v, "time", "", short_clock(secs)) } }
             }
+            if draw is .Some(id) { v.col("draw", ui.Box { align: .Center, justify: .Center, gap: 0.0, ..ui.Box.fixed(w, TILE_H) }) { mut v => button_h(mut v, "go", "Draw", .Quiet, true, 24.0, .PaintShot { id }) } }
         }
         v.row("label", ui.Box { align: .Center, pad: ui.Insets { left: 7.0, right: 6.0 }, ..ui.Box.fixed(w, 24.0) }) { mut v => fitted(mut v, "name", name, w - 13.0, 11.5, REGULAR, if on { INK } else { SOFT }) }
     }
-    v.on_click(move msg)
+    v.on_click(msg.clone())
+    known_as(mut v, a, what)
+    held_by(mut v, hold, held, move msg)
+}
+/// Lets the card just drawn be dragged onto a shot, when it stands for a picture. A card that can be
+/// dragged gets no click of its own, so letting go of one that hasn't moved is the click.
+priv fn held_by(mut v: ui.View<Msg>, path: str, held: bool, move msg: Msg) {
+    if path.is_empty() { return }
+    v.on_drag { ev =>
+        let (dx, dy) = (ev.x - ev.start_x, ev.y - ev.start_y)
+        let far = dx * dx + dy * dy > 25.0
+        if ev.kind is .End && !held && !far { return .Some(msg.clone()) }
+        .Some(.DragPicture { phase: drag_phase(ev), path: path.clone(), x: ev.x, y: ev.y, far })
+    }
 }
 priv fn tag(mut v: ui.View<Msg>, key: str, icon: str, text: str) {
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 16.0 }, gap: 3.0, align: .Center, style: v.style(ui.Style { bg: .Some(tint(0u32, 0.68)), radius: 4.0, ..ui.Style.plain() }), pad: ui.Insets { left: 4.0, right: 5.0 } }) { mut v =>
@@ -233,14 +291,35 @@ priv fn tag(mut v: ui.View<Msg>, key: str, icon: str, text: str) {
     }
 }
 
-priv fn line(mut v: ui.View<Msg>, i: u64, on: bool, f: Front, name: str, note: str, move msg: Msg) {
+priv fn line(a: App, what: Thing, mut v: ui.View<Msg>, i: u64, on: bool, f: Front, name: str, note: str, hold: str, held: bool, draw: Option<u64>, move msg: Msg) {
     let st = v.style(ui.Style { bg: .Some(if on { rgb(LIT_BED) } else { ui.Color.clear() }), hover_bg: .Some(rgb(if on { LIT_BED } else { RAISED })), radius: 6.0, ..ui.Style.plain() })
     v.row_ix(i, ui.Box { h: .Fixed { pt: 42.0 }, gap: 9.0, align: .Center, style: st, pad: ui.Insets { left: 5.0, right: 6.0 } }) { mut v =>
         front(mut v, f, 51.0, 32.0, 4.0)
-        v.col("words", ui.Box { gap: 0.0 }) { mut v =>
-            fitted(mut v, "name", name, SIDE_W - 1.0 - PAD * 2.0 - 71.0, 12.5, MEDIUM, INK)
+        let room = SIDE_W - 1.0 - PAD * 2.0 - (if draw is .Some(_) { 137.0 } else { 71.0 })
+        v.col("words", ui.Box { gap: 0.0, w: .Fixed { pt: room } }) { mut v =>
+            fitted(mut v, "name", name, room, 12.5, MEDIUM, INK)
             small(mut v, "note", note, 11.0, FAINT)
         }
+        if draw is .Some(id) { button_h(mut v, "go", "Draw", .Quiet, true, 24.0, .PaintShot { id }) }
     }
-    v.on_click(move msg)
+    v.on_click(msg.clone())
+    known_as(mut v, a, what)
+    held_by(mut v, hold, held, move msg)
+}
+
+/// The card under the pointer while it is dragged onto a shot.
+fn held_card(a: App, h: Held, mut v: ui.View<Msg>) {
+    let (w, high): (f32, f32) = (128.0, 80.0)
+    let x = std.num.clamp(h.x - w / 2.0, 0.0, std.num.max(a.win_w - w, 0.0))
+    let y = std.num.clamp(h.y - high - 12.0, 0.0, std.num.max(a.win_h - high, 0.0))
+    v.col("held", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, bg: .Some(rgb(BACK)), border_w: 1.0, border: .Some(rgb(PICKED)), radius: 7.0, clip_children: true, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.45, ..ui.Style.plain() })
+        v.stack("card", ui.Box { style: st, ..ui.Box.fixed(w, high) }) { mut v =>
+            front(mut v, if a.shown(h.path) is .Some(id) { Front.Image { id } } else { Front.Symbol { name: "photo" } }, w, high, 6.0)
+            v.col("say", ui.Box { justify: .End, align: .Center, gap: 0.0, pad: ui.Insets { bottom: 5.0 }, ..ui.Box.fixed(w, high) }) { mut v =>
+                tag(mut v, "to", "", if a.shot_under(h.x, h.y) is .Some(id) { "Use in shot ${(shot_index(a.plan.shots, id) ?? 0) + 1}" } else { "Drop it on a shot" })
+            }
+        }
+    }
+    v.decorative()
 }

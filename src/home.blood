@@ -22,9 +22,48 @@ fn home(a: App, mut v: ui.View<Msg>) {
             if a.trouble is .Some(_) { v.col("wrong", ui.Box { w: .Hug, h: .Fixed { pt: 58.0 } }) { mut v => notice(a, home_w(a), mut v) } }
             if a.taping == .No { message(a, mut v) } else { recorder(a, mut v) }
             if a.boarding && a.taping == .No { v.col("how", ui.Box { w: .Fixed { pt: home_w(a) }, pad: ui.Insets { left: 16.0, right: 16.0, top: 8.0 } }) { mut v => v.text_box("text", "You get a list of shots with their length and what is said, and can play it through. Pictures are only drawn when you ask for them.", .Fill, .Hug, ink(mut v, 12.0, FAINT)) } }
-            drop_by(mut v, "g2", 36.0)
-            videos(a, mut v)
+            if !a.claude && !a.codex { drop_by(mut v, "g3", 10.0); setup(a, mut v) }
+            if a.is_new() { drop_by(mut v, "g4", 22.0); starts(a, mut v) } else { drop_by(mut v, "g2", 36.0); videos(a, mut v) }
+            drop_by(mut v, "g5", 18.0)
+            button(mut v, "keys", "Keyboard shortcuts", .Bare, true, .Shortcuts { on: true })
         }
+    }
+}
+
+/// Nothing has been edited yet, so the first screen says what can be done.
+pub fn App.is_new(a: App) -> bool { a.library.is_empty() && a.attached is .None && !a.boarding && a.taping == .No }
+
+/// The three ways to begin.
+priv fn starts(a: App, mut v: ui.View<Msg>) {
+    let w = home_w(a)
+    let each = std.f32.floor((w - 24.0) / 3.0)
+    let on = a.stage != .Opening
+    v.row("starts", ui.Box { gap: 12.0, align: .Start, ..ui.Box.fixed(w, 158.0) }) { mut v =>
+        start(mut v, "clip", each, "film", "Edit a video", "Choose or drop in a clip of someone talking. Cut pauses and add captions by asking or by hand.", on, .PickClip)
+        start(mut v, "screen", each, "record.circle", "Record your screen", "Show something and talk. Say “scratch that” and the bad take is cut for you.", on, .Record)
+        start(mut v, "board", each, "rectangle.split.3x1", "Plan a storyboard", "Describe a video and get its shots, with pictures and captions, before you make it.", on, .Storyboard { on: true })
+    }
+}
+priv fn start(mut v: ui.View<Msg>, key: str, w: f32, icon: str, title: str, text: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(rgb(SIDE)), hover_bg: .Some(rgb(RAISED)), border_w: 1.0, border: .Some(rgb(LINE)), radius: 10.0, ..ui.Style.plain() })
+    v.col(key, ui.Box { gap: 0.0, style: st, pad: ui.Insets { left: 14.0, right: 12.0, top: 14.0, bottom: 10.0 }, ..ui.Box.fixed(w, 158.0) }) { mut v =>
+        symbol(mut v, "icon", icon, 17.0, LIT)
+        drop_by(mut v, "g1", 8.0)
+        bold(mut v, "title", title, 13.5, INK)
+        drop_by(mut v, "g2", 3.0)
+        v.text_box("text", text, .Fill, .Hug, ink(mut v, 12.0, DIM))
+    }
+    v.on_click(if on { move msg } else { .Tick })
+}
+
+/// Without an assistant only the built-in requests work, so this says how to get one.
+priv fn setup(a: App, mut v: ui.View<Msg>) {
+    let w = home_w(a)
+    v.row("setup", ui.Box { gap: 10.0, align: .Center, h: .Fixed { pt: 60.0 }, w: .Fixed { pt: w }, style: rounded(mut v, SIDE, 10.0), pad: ui.Insets { left: 14.0, right: 10.0 } }) { mut v =>
+        symbol(mut v, "icon", "sparkles", 14.0, GOLD)
+        v.text_box("text", "“Remove pauses”, “add captions” and other everyday requests work right away. For anything else, install Claude Code or Codex and sign in.", .Fill, .Hug, ink(mut v, 12.0, SOFT))
+        button_h(mut v, "claude", "Get Claude Code", .Quiet, true, 26.0, .Site { url: "https://claude.com/claude-code" })
+        button_h(mut v, "codex", "Get Codex", .Bare, true, 26.0, .Site { url: "https://openai.com/codex" })
     }
 }
 
@@ -66,10 +105,13 @@ priv fn message(a: App, mut v: ui.View<Msg>) {
             else if a.attached is .None {
                 mic(a, true, mut v)
                 over_by(mut v, "g", 4.0)
-                button(mut v, "board", "Storyboard", .Quiet, true, .Storyboard { on: true })
-                over_by(mut v, "g3", 6.0)
-                button(mut v, "record", "Record screen", .Quiet, true, .Record)
-                over_by(mut v, "g2", 6.0)
+                // The cards below offer these to someone new.
+                if !a.is_new() {
+                    button(mut v, "board", "Storyboard", .Quiet, true, .Storyboard { on: true })
+                    over_by(mut v, "g3", 6.0)
+                    button(mut v, "record", "Record screen", .Quiet, true, .Record)
+                    over_by(mut v, "g2", 6.0)
+                }
                 button(mut v, "choose", "Choose video", .Main, true, .PickClip)
             } else {
                 mic(a, true, mut v)
@@ -128,7 +170,8 @@ priv fn video_card(a: App, it: Item, i: u64, mut v: ui.View<Msg>) {
         let over = v.hover_within(v.scope_id())
         let high = std.f32.round(CARD_W * 4.0 / 3.0)
         v.stack("frame", ui.Box.fixed(CARD_W, high)) { mut v =>
-            picture(mut v, "still", it.slot, CARD_W, high, 8.0)
+            picture(mut v, "still", if it.missing { 0u32 } else { it.slot }, CARD_W, high, 8.0)
+            if it.missing { v.col("gone", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(CARD_W, high) }) { mut v => symbol(mut v, "icon", "questionmark.folder", 24.0, DIM) } }
             let rim = v.style(ui.Style { border_w: 1.0, border: .Some(tint(0xFFFFFFu32, if over { 0.32 } else { 0.07 })), radius: 8.0, ..ui.Style.plain() })
             v.col("over", ui.Box { style: rim, gap: 0.0, pad: ui.Insets.all(6.0), ..ui.Box.fixed(CARD_W, high) }) { mut v =>
                 v.row("top", ui.Box { h: .Fixed { pt: 24.0 } }) { mut v =>
@@ -144,7 +187,8 @@ priv fn video_card(a: App, it: Item, i: u64, mut v: ui.View<Msg>) {
         }
         drop_by(mut v, "g", 6.0)
         fitted(mut v, "name", it.title, CARD_W - 4.0, 13.0, MEDIUM, INK)
-        small(mut v, "state", if a.opening == .Some(it.path.clone()) { "Opening" } else if a.is_busy() && it.path == a.session.path { "Working on it" } else { "${ago(a.now, it.edited)} · ${if it.versions == 1 { "1 version" } else { "${it.versions} versions" }}" }, 11.5, FAINT)
+        small(mut v, "state", if a.opening == .Some(it.path.clone()) { "Opening" } else if it.missing { "Moved? Click to find it" } else if a.is_busy() && it.path == a.session.path { "Working on it" } else { "${ago(a.now, it.edited)} · ${if it.versions == 1 { "1 version" } else { "${it.versions} versions" }}" }, 11.5, FAINT)
     }
     v.on_click(.OpenClip { path: it.path.clone() })
+    known_as(mut v, a, .Video { path: it.path.clone() })
 }

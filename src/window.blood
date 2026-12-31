@@ -10,9 +10,11 @@ linear struct Brush { job: Job, d: Drawing }
 pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.Host } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
-    let a = App { settings: saved_settings(), library: saved_items(), now: unix_now(), codex: find_tool("codex") is .Some(_) }
-    if a.settings.model == "codex" && !a.codex { a.settings.model = "" }
-    for it in a.library { if it.slot > 0u32 { Native.thumb(it.slot.to_i32(), std.bytes.of_str(it.path)) } }
+    let a = App { settings: saved_settings(), library: saved_items(), now: unix_now() }
+    step(mut a, .Tools { claude: find_tool("claude") is .Some(_), codex: find_tool("codex") is .Some(_) })
+    let looked = a.now
+    r.set_quit_policy(.Ask)
+    for it in a.library { if it.slot > 0u32 && !it.missing { Native.thumb(it.slot.to_i32(), std.bytes.of_str(it.path)) } }
     let slot = FIRST_SAMPLE
     for p in presets() { Native.sample(slot.to_i32(), std.bytes.of_str(std.json.encode(p.style))); slot += 1u32 }
     Native.quality(if a.settings.space.half { 540.0 } else { 1080.0 })
@@ -32,17 +34,36 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
     let making: Option<Vec<Shot>> = .None
     let joining: Option<Vec<Shot>> = .None
     let looking = false
+    let watched = Native.watch() == 1
+    let menus = false
     let drops = false
     let cursor = ui.PointerCursor.Default
     let size = ui.app.Size { w: std.num.clamp(a.settings.space.win_w, 960.0, 3000.0).to_f32(), h: std.num.clamp(a.settings.space.win_h, 640.0, 2000.0).to_f32() }
-    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(ui.app.Size { w: 960.0, h: 640.0 }) } }
+    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(ui.app.Size { w: 960.0, h: 640.0 }), close: .Ask } }
     while r.next(mut a, { s, mut sh =>
         sh.window_with(ui.app.MAIN, "Blood Editor", spec)
+        sh.on_quit(.Quit)
         sh.every("tick", std.time.millis(if s.is_lively() { 12 } else { 200 }), .Tick)
     }, { _, s, mut v => draw(s, mut v) }, update) {
         let out: Vec<Msg> = []
         if !drops { drops = Native.accept_drops() == 1 }
+        if !watched { watched = Native.watch() == 1 }
         if dropped_file() is .Some(path) { out.push(.Chosen { path }) }
+        if opened_file() is .Some(path) { out.push(.OpenClip { path }) }
+        // An assistant installed while the app is open is noticed.
+        if !a.claude && !a.codex && a.now > looked + 3 {
+            looked = a.now
+            let (c, x) = (find_tool("claude") is .Some(_), find_tool("codex") is .Some(_))
+            if c || x { out.push(.Tools { claude: c, codex: x }) }
+        }
+        let bar = a.menu_bar()
+        if !menus { menus = Native.menus(std.bytes.of_str(menu_wire(bar))) == 1 }
+        let (rows, ticked) = menu_bits(bar)
+        Native.menu_rows(rows, ticked)
+        let row = Native.menu_take()
+        if row >= 0i32 { if menu_pick(bar, row.to_u64()) is .Some(m) { out.push(move m) } }
+        let at: Vec<f64> = [0.0, 0.0]
+        if Native.right_click(mut at) == 1 { out.push(.RightClick { x: at[0].to_f32(), y: at[1].to_f32() }) }
         let over = Native.drop_hover() == 1
         if over != a.hover { out.push(.Hover { on: over }) }
         a.now = unix_now()
@@ -71,10 +92,10 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
         }
         for _ in 0..8u64 {
             if r.window(ui.app.MAIN) is .None { break }
-            let .Some((path, px)) = next_card() else { break }
+            let .Some(p) = next_card() else { break }
             let image = ui.ImageId.none()
-            let _ = r.with_window(ui.app.MAIN) { mut w => image = w.upload_image(px, CARD_PX_W, CARD_PX_H) }
-            out.push(.Pictured { path, image })
+            let _ = r.with_window(ui.app.MAIN) { mut w => image = w.upload_image(p.px, p.w, p.h) }
+            out.push(.Pictured { path: p.path.clone(), image, big: p.w != CARD_PX_W || p.h != CARD_PX_H })
         }
         let busy = a.stage == .Ready && (state == WORKING || making is .Some(_) || joining is .Some(_))
         if busy != a.loading { a.loading = busy; r.invalidate(ui.app.MAIN) }
@@ -95,6 +116,14 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
                     let picked = try { ui.desktop.open_files(opts)? } catch { _ => { out.push(.Trouble { why: "The Open window couldn't be shown. You can drop a video here instead." }); .None } }
                     if picked is .Some(files) { if files.len() > 0 { out.push(.Chosen { path: files[0].clone() }) } }
                 }
+                .Quit => r.request_quit()
+                .FindClip { path } => {
+                    let here = try { std.sys.Fs.exists(path)? } catch { _ => false }
+                    if here { out.push(.Back { path }); continue }
+                    let opts = ui.desktop.OpenFileOptions { title: .Some("“${stem(path)}” isn't where it was. Where is it now?"), prompt: .Some("Use this one"), allowed_extensions: if is_board(path) { ["board"] } else { ["mp4", "mov", "m4v"] } }
+                    let picked = try { ui.desktop.open_files(opts)? } catch { _ => { out.push(.Trouble { why: "The Open window couldn't be shown. Try again." }); .None } }
+                    if picked is .Some(files) { if files.len() > 0 { out.push(.Moved { from: path, to: files[0].clone() }) } }
+                }
                 .PickSong => {
                     let opts = ui.desktop.OpenFileOptions { prompt: .Some("Add"), allowed_extensions: ["mp3", "m4a", "wav", "aif", "aiff", "aac", "flac", "caf"] }
                     let picked = try { ui.desktop.open_files(opts)? } catch { _ => { out.push(.Trouble { why: "The Open window couldn't be shown. You can drop a song here instead." }); .None } }
@@ -112,7 +141,8 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
                         out.push(.Painted { path: to, ok, why: if ok { "" } else { "“${stem(files[i])}” couldn't be added. It may not be a picture, or the disk is full." } })
                     }
                 }
-                .Picture { path } => Native.card(std.bytes.of_str(path))
+                .Picture { path } => Native.card(std.bytes.of_str(path), 0, 0)
+                .BigPicture { path, w, h } => Native.card(std.bytes.of_str(path), w.to_i32(), h.to_i32())
                 .DropPictures { images } => { let _ = r.with_window(ui.app.MAIN) { mut w => for i in images { w.release_image(i) } } }
                 .Import { path } => {
                     let real = try { std.sys.Fs.resolve(path)? } catch { _ => path.clone() }
@@ -120,6 +150,7 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
                     making = .None
                     joining = .None
                     if is_board(real) {
+                        if a.moved is .Some(from) { if follow_move(from, real) is .Some(_) { out.push(.Gone { path: from.clone() }) } }
                         if board_session(real) is .Some(s) {
                             Native.close_clip()
                             out.push(.Opened { session: move s, env: [], fps: 30.0 })
@@ -130,7 +161,7 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
                         opening = .Some(real)
                     }
                 }
-                .Listen => { try { put_job(mut hearing, start_listening(a.session.path, a.settings.speech)?) } catch { std.sys.IoError { .. } => out.push(.Trouble { why: "The speech helper is missing, so there are no captions." }) } }
+                .Listen => { try { put_job(mut hearing, start_listening(a.session.path, a.settings.speech)?) } catch { std.sys.IoError { .. } => out.push(.Unheard { why: "The speech helper is missing, so there are no captions." }) } }
                 .FindFaces => { Native.find_faces(); looking = true }
                 .Load { at } => Native.load_edit(std.bytes.of_str(wire(a.plan, a.session.heard(), a.segs)), at, 1)
                 .Quality { short } => Native.quality(short)
@@ -163,6 +194,7 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
                 }
                 .StopExport => Native.export_cancel()
                 .Reveal { path } => { let _ = try { ui.desktop.reveal_file(path)? } catch { _ => () } }
+                .Site { url } => { try { ui.desktop.open_url(url)? } catch { _ => out.push(.Trouble { why: "The browser couldn't be opened. The address is $url" }) } }
                 .Open { path } => { if Native.open(std.bytes.of_str(path)) != 0 { out.push(.Trouble { why: "No app on this Mac could open the video." }) } }
                 .SaveSettings => { try { a.settings.save()? } catch { _ => out.push(.Trouble { why: "Your settings couldn't be saved. Is the disk full?" }) } }
                 .Thumb { slot, path } => Native.thumb(slot.to_i32(), std.bytes.of_str(path))
@@ -205,8 +237,18 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
             let st = Native.import_state()
             if st == DONE {
                 let dur = Native.duration()
-                let s = Session.reopen(path, dur) ?? Session.new(path, dur, Native.width(), Native.height())
-                out.push(.Opened { session: move s, env: loudness(), fps: Native.fps() })
+                let own = Session.reopen(path, dur)
+                // Edited before in another folder: found by the user, or known by its name and length.
+                let from: Option<str> = if a.moved is .Some(f) { .Some(f.clone()) } else if own is .None { moved_from(a.library, path, dur) } else { .None }
+                if from is .Some(f) { if Session.reopen(f, dur) is .Some(_) { if follow_move(f, path) is .Some(s) { own = .Some(s); out.push(.Gone { path: f.clone() }) } } }
+                if a.moved is .Some(f) && !out.any({ m => m is .Gone { path: _ } }) && f != path {
+                    out.push(.Trouble { why: "That video is a different length, so it isn't the one you edited. “${stem(f)}” is still in your list." })
+                } else {
+                    let kept = own is .None && set_aside(path)
+                    let s = own ?? Session.new(path, dur, Native.width(), Native.height())
+                    out.push(.Opened { session: move s, env: loudness(), fps: Native.fps() })
+                    if kept { out.push(.Trouble { why: KEPT }) }
+                }
                 opening = .None
             } else if st == FAILED {
                 out.push(.Trouble { why: media_error() })
@@ -232,7 +274,7 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
         if tend(mut brush3, mut queue, a.painting) is .Some(m) { out.push(m) }
         if looking { if found_faces() is .Some(faces) { looking = false; out.push(.Faces { faces }) } }
         if poll_job(mut hearing) is .Some((said, _)) {
-            try { out.push(.Heard { words: words_from(said)? }) } catch { NotHeard { why } => out.push(.Trouble { why }) }
+            try { out.push(.Heard { words: words_from(said)? }) } catch { NotHeard { why } => out.push(.Unheard { why }) }
         }
         for t in told(mut recorder) { out.push(.Told { talk: false, t: t.clone() }) }
         for t in told(mut mouth) { out.push(.Told { talk: true, t: t.clone() }) }
@@ -272,6 +314,8 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
     if move brush1 is .Some(b) { let Brush { job, d: _ } = move b; (move job).stop() }
     if move brush2 is .Some(b) { let Brush { job, d: _ } = move b; (move job).stop() }
     if move brush3 is .Some(b) { let Brush { job, d: _ } = move b; (move job).stop() }
+    // A stopped export takes its unfinished file away.
+    if exporting is .Some(_) { Native.export_cancel(); for _ in 0..40u64 { if Native.export_state() != WORKING { break }; Native.pump(0.05) } }
     Native.close_clip()
 }
 

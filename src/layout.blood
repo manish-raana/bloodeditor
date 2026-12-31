@@ -97,6 +97,14 @@ pub fn App.is_fit(a: App) -> bool { a.pps() <= a.fit_pps() * 1.001 }
 pub fn App.from(a: App) -> f64 { std.num.clamp(a.scroll, 0.0, std.num.max(a.length - a.lane_w().to_f64() / a.pps(), 0.0)) }
 pub fn App.x_of(a: App, t: f64) -> f32 { ((t - a.from()) * a.pps()).to_f32() }
 pub fn App.t_of(a: App, x: f32) -> f64 { std.num.clamp(a.from() + x.to_f64() / a.pps(), 0.0, a.length) }
+/// The shot whose part of the timeline is at `x`, `y` in the window, for a picture dropped there.
+pub fn App.shot_under(a: App, x: f32, y: f32) -> Option<u64> {
+    let top = a.top_h() + a.body_h() + TOOLS_H + a.tracks().ruler.h
+    if a.timeline_h() <= 0.0 || y < top || y > a.win_h || x < NAMES_W || x > NAMES_W + a.lane_w() { return .None }
+    let t = a.from() + (x - NAMES_W).to_f64() / a.pps()
+    if t >= a.length { return .None }
+    if shot_at(a.plan.shots, t) is .Some(i) { .Some(a.plan.shots[i].id) } else { .None }
+}
 /// The closest frame boundary.
 pub fn App.on_frame(a: App, t: f64) -> f64 { std.f64.round(t * a.fps) / a.fps }
 

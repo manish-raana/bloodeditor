@@ -18,9 +18,12 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 }
             } else { home(a, mut v) }
         }
+        if a.held is .Some(h) { if editing { held_card(a, h, mut v) } }
         menus(a, mut v)
         if a.exporting && editing { export_sheet(a, mut v) }
         if a.hover && editing { drop_target(a, mut v) }
+        if a.helping { shortcut_sheet(a, mut v) }
+        if a.quitting { quit_sheet(a, mut v) }
     }
     keys(a, editing, mut v)
 }
@@ -33,7 +36,9 @@ priv fn keys(a: App, editing: bool, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 111u32 }, cmd, .PickClip)
     v.key(.Char { ch: 114u32 }, cmd, .Record)
     v.key(.Char { ch: 106u32 }, cmd, .Talk)
+    v.key(.Char { ch: 47u32 }, cmd, .Shortcuts { on: !a.helping })
     v.key(.Escape, none, .Escape)
+    if a.quitting || a.helping { return }
     if !editing { v.key(.Enter, none, .Begin); return }
     if a.exporting { return }
     v.key(.Char { ch: 122u32 }, cmd, .Undo)
@@ -151,6 +156,32 @@ priv fn drop_target(a: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// The dark behind a dialog, with `body` on a card in the middle.
+fn dialog(a: App, key: str, wide: f32, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(tint(0u32, 0.5)), fade_enter: true, ..ui.Style.plain() })
+    v.stack(key, ui.Box { style: st, ..ui.Box.fixed(a.win_w, a.win_h) }) { mut v =>
+        v.col("mid", ui.Box { align: .Center, justify: .Center, gap: 0.0, ..ui.Box.fixed(a.win_w, a.win_h) }) { mut v =>
+            let card = v.style(ui.Style { overlay: true, bg: .Some(rgb(SIDE)), border_w: 1.0, border: .Some(rgb(EDGE)), radius: 12.0, shadow_blur: 50.0, shadow_dy: 18.0, shadow_alpha: 0.55, ..ui.Style.plain() })
+            v.col("card", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 0.0, style: card, pad: ui.Insets { left: 20.0, right: 20.0, top: 16.0, bottom: 18.0 } }) { mut v =>
+                v.key(.Escape, ui.Mods {}, .Escape)
+                body(mut v)
+            }
+        }
+    }
+}
+
+priv fn quit_sheet(a: App, mut v: ui.View<Msg>) {
+    let (what, then) = a.unsafe_to_quit() ?? ("Quit Blood Editor?", "Your work is saved.")
+    dialog(a, "quit-area", 400.0, mut v) { mut v =>
+        v.key(.Enter, ui.Mods {}, .Escape)
+        v.text("title", what, inked(mut v, 15.0, SEMI, INK))
+        drop_by(mut v, "g1", 6.0)
+        v.text_box("text", then, .Fill, .Hug, ink(mut v, 13.0, DIM))
+        drop_by(mut v, "g2", 18.0)
+        v.row("do", ui.Box { h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center }) { mut v => push(mut v, "push"); button(mut v, "quit", if a.unsafe_to_quit() is .Some(_) { "Quit anyway" } else { "Quit" }, .Quiet, true, .QuitNow); button(mut v, "stay", "Keep going", .Main, true, .Escape) }
+    }
+}
+
 // MARK: Menus
 
 /// Where a menu's top right or top left corner goes.
@@ -169,6 +200,7 @@ priv fn menus(a: App, mut v: ui.View<Msg>) {
     let panel_x = w - a.panel_w()
     let bottom = a.top_h() + a.body_h()
     let (x, y, wide): (f32, f32, f32) = match a.menu {
+        .Context => a.context_at()
         .History => (w - 12.0 - 340.0, a.top_h() - 2.0, 340.0)
         .Model => if a.page == .Home { ((w - home_w(a)) / 2.0 + 44.0, home_menu_y(a), 250.0) } else { (panel_x + 14.0, bottom - 54.0 - model_rows(a) * 42.0 - 10.0, 250.0) }
         .Effort => if a.page == .Home { ((w - home_w(a)) / 2.0 + 130.0, home_menu_y(a), 230.0) } else { (panel_x + 90.0, bottom - 54.0 - 136.0, 230.0) }
@@ -193,10 +225,11 @@ fn menu_rows(a: App, mut v: ui.View<Msg>) {
     let m = a.settings.model
     match a.menu {
         .Model => {
-            choice(mut v, "m0", "Claude", "The model Claude Code is set to", m.is_empty(), .Model { name: "" })
-            choice(mut v, "m1", "Opus", "Best judgement on bigger edits", m == "opus", .Model { name: "opus" })
-            choice(mut v, "m2", "Sonnet", "A good balance", m == "sonnet", .Model { name: "sonnet" })
-            choice(mut v, "m3", "Haiku", "Fastest, for small changes", m == "haiku", .Model { name: "haiku" })
+            let none = "Claude Code isn't on this Mac"
+            choice(mut v, "m0", "Claude", if a.claude { "The model Claude Code is set to" } else { none }, m.is_empty(), .Model { name: "" })
+            choice(mut v, "m1", "Opus", if a.claude { "Best judgement on bigger edits" } else { none }, m == "opus", .Model { name: "opus" })
+            choice(mut v, "m2", "Sonnet", if a.claude { "A good balance" } else { none }, m == "sonnet", .Model { name: "sonnet" })
+            choice(mut v, "m3", "Haiku", if a.claude { "Fastest, for small changes" } else { none }, m == "haiku", .Model { name: "haiku" })
             if a.codex { choice(mut v, "m4", "Codex", "Uses the Codex app on this Mac", m == "codex", .Model { name: "codex" }) }
         }
         .Effort => {
@@ -218,6 +251,7 @@ fn menu_rows(a: App, mut v: ui.View<Msg>) {
             choice(mut v, "q1", "Half", "Smoother on big clips", a.settings.space.half, .Quality { half: true })
         }
         .Font => { let i: u64 = 0; let now = font_label(a.styled().font); for f in fonts() { choice(mut v, "f$i", f, "", f == now, .Edit { c: .Font { name: f.clone() }, live: false }); i += 1 } }
+        .Context => context_rows(a, mut v)
         .Kind => { let i: u64 = 0; let now = a.kind_now(); for (n, l) in kinds() { choice(mut v, "k$i", l, "", n == now, .Edit { c: .Kind { name: n.clone() }, live: false }); i += 1 } }
         .Anim => { let i: u64 = 0; let now = a.styled().anim; for (n, l) in anims() { choice(mut v, "n$i", l, "", n == now, .Edit { c: .Anim { name: n.clone() }, live: false }); i += 1 } }
         _ => {}

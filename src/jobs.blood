@@ -59,10 +59,14 @@ pub fn Job.stop(move j: Job) needs { std.sys.Process } {
 }
 
 /// Folders where command line tools live. An app opened from the Finder doesn't get the shell's PATH.
-pub fn tool_path() -> str needs { std.sys.Env } {
+pub fn tool_path() -> str needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? ""
     let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
-    "$path:$home/.local/bin:$home/.claude/local:/opt/homebrew/bin:/usr/local/bin:$home/.bun/bin:$home/.npm-global/bin:$home/.volta/bin"
+    // Node from nvm has a folder for each version; the newest is listed last.
+    let nvm = "$home/.nvm/versions/node"
+    let more = ""
+    for d in try { std.sys.Fs.list(nvm)? } catch { _ => [] } { more = ":$nvm/${d.name}/bin$more" }
+    "$path:$home/.local/bin:$home/.claude/local:/opt/homebrew/bin:/usr/local/bin:$home/.bun/bin:$home/.npm-global/bin:$home/.volta/bin:$home/.asdf/shims:$home/.local/share/mise/shims:$home/Library/pnpm:$home/.yarn/bin$more:/Applications/Codex.app/Contents/Resources"
 }
 
 /// The first `name` in `tool_path`.

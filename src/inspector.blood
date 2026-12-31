@@ -241,14 +241,29 @@ priv fn shot_part(a: App, w: f32, mut v: ui.View<Msg>) {
         tool_of(mut v, "later", "chevron.right", "Move this shot later", 26.0, 10.0, false, ok && i + 1 < a.plan.shots.len(), .Reorder { on: true })
     }
     drop_by(mut v, "g0", 4.0)
-    v.text_box("see", s.see, .Fill, .Hug, ink(mut v, 13.0, SOFT))
-    drop_by(mut v, "g1", 6.0)
-    v.text_box("see-hint", "To change the picture, tell the assistant what should be different. Only this shot is drawn again.", .Fill, .Hug, ink(mut v, 11.5, FAINT))
+    small(mut v, "see-label", "What the picture shows", 12.0, DIM)
+    drop_by(mut v, "g1", 5.0)
+    shot_text(a, "see", a.see, "Who is in it, what they do, and where", w, .See, .None, mut v)
+    drop_by(mut v, "see-g", 6.0)
+    let typed = a.see_changed()
+    v.row("see-do", ui.Box { h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+        if typed {
+            button_h(mut v, "seen", if a.is_drawn(a.plan.scene.sheet) { "Draw again" } else { "Use this description" }, .Main, ok && !a.see.value.trim().is_empty(), 26.0, .Seen)
+            button_h(mut v, "unsee", "Put back", .Bare, true, 26.0, .Unsee)
+        } else if a.is_painting(s.art) { waiting(mut v, "drawing", "Drawing this shot") }
+        else if a.is_drawn(s.art) { button_h(mut v, "again", "Draw again", .Quiet, ok, 26.0, .Redraw) }
+        else { button_h(mut v, "draw", "Draw picture", .Quiet, ok && a.codex, 26.0, .PaintShot { id: s.id }) }
+    }
+    if typed {
+        drop_by(mut v, "see-g2", 4.0)
+        v.text_box("see-hint", if a.see.value.trim().len() > MOST_SEE { TOO_LONG } else if a.is_drawn(a.plan.scene.sheet) { "Only this shot is drawn again." } else { "The picture isn't drawn until you ask for it." }, .Fill, .Hug, ink(mut v, 11.5, if a.see.value.trim().len() > MOST_SEE { GOLD } else { FAINT }))
+    }
     section(mut v, "say", "What is said")
-    v.text_field("line", "Nothing", a.line, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: field_style(mut v, a.line.value.is_empty(), 12.5) }, { move change => .Line { change } })
+    shot_text(a, "line", a.line, "Nothing", w, .Line, .Some(.Said), mut v)
     if a.line_changed() {
         drop_by(mut v, "say-g", 6.0)
         button_h(mut v, "keep", "Use this line", .Main, ok, 26.0, .Said)
+        if a.line.value.trim().len() > MOST_SAY { drop_by(mut v, "say-g2", 4.0); v.text_box("say-long", TOO_LONG, .Fill, .Hug, ink(mut v, 11.5, GOLD)) }
     } else if talk_time(s.say) > s.secs + 0.25 {
         drop_by(mut v, "say-g", 6.0)
         v.text_box("say-hint", "Read aloud at an easy pace this takes ${tenths(talk_time(s.say))}, so it is rushed here.", .Fill, .Hug, ink(mut v, 11.5, GOLD))
@@ -261,8 +276,19 @@ priv fn shot_part(a: App, w: f32, mut v: ui.View<Msg>) {
     choices(mut v, "glide", w, [("In", s.glide == "in"), ("Out", s.glide == "out"), ("Left", s.glide == "left"), ("Right", s.glide == "right"), ("Still", s.glide == "still")], ok, { i => .Glide { name: match i { 0 => "in", 1 => "out", 2 => "left", 3 => "right", _ => "still" } } })
     drop_by(mut v, "g4", 14.0)
     v.row("do", ui.Box { h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
-        if a.is_painting(s.art) { waiting(mut v, "drawing", "Drawing this shot") } else if a.is_drawn(s.art) { button_h(mut v, "again", "Draw again", .Quiet, ok, 26.0, .Redraw) }
         button_h(mut v, "off", "Remove shot", .Quiet, ok && a.plan.shots.len() > 1, 26.0, .Delete)
+    }
+}
+
+const TOO_LONG: str = "This is too long to keep whole. Shorten it a little."
+
+/// One of the shot's texts, in a box that grows with it.
+priv fn shot_text(a: App, key: str, f: ui.TextField, hint: str, w: f32, at: Writing, move enter: Option<Msg>, mut v: ui.View<Msg>) {
+    let on = a.writing == at
+    let (lines, h) = grown(mut v, f.value, w)
+    let st = v.style(ui.Style { bg: .Some(rgb(BACK)), radius: 6.0, border_w: 1.0, border: .Some(if on { tint(PICKED, 0.7) } else { rgb(LINE) }), ..ui.Style.plain() })
+    v.stack(key, ui.Box { style: st, ..ui.Box.fixed(w, h) }) { mut v =>
+        long_text(mut v, f, hint, lines, w - 16.0, h, 1_000, on, at, move enter, { move change => if at == .See { .See { change } } else { .Line { change } } }, { from, to => .PutCaret { at, from, to } })
     }
 }
 

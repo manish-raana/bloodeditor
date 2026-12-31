@@ -84,7 +84,7 @@ priv fn assistant(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
         rows[rows.len() - 1].push((label.clone(), ask.clone()))
         x += cw
     }
-    let draw_h: f32 = if a.painting.is_empty() && a.undrawn() == 0 { 0.0 } else { 54.0 }
+    let draw_h: f32 = if a.draws() && !a.draws_in_shelf() { 54.0 } else { 0.0 }
     let ideas_h = if rows.is_empty() { 0.0 } else { rows.len().to_f32() * 31.0 + 4.0 }
     v.col("assistant", ui.Box { gap: 0.0, pad: ui.Insets { left: 1.0, top: PANEL_TABS_H }, ..ui.Box.fixed(w + 1.0, h) }) { mut v =>
         v.col("log-area", ui.Box { gap: 0.0, pad: ui.Insets { bottom: 8.0 }, ..ui.Box.fixed(w, std.num.max(h - PANEL_TABS_H - compose_h - 12.0 - ideas_h - draw_h, 40.0)) }) { mut v =>
@@ -100,7 +100,7 @@ priv fn assistant(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
 }
 
 /// The storyboard's pictures: how many are missing, or how far along they are.
-priv fn drawing(a: App, w: f32, mut v: ui.View<Msg>) {
+fn drawing(a: App, w: f32, mut v: ui.View<Msg>) {
     let n = a.undrawn()
     v.col("drawing", ui.Box { gap: 3.0, pad: ui.Insets { left: 12.0, right: 12.0 }, ..ui.Box.fixed(w, 54.0) }) { mut v =>
         if !a.painting.is_empty() {
@@ -119,7 +119,7 @@ priv fn drawing(a: App, w: f32, mut v: ui.View<Msg>) {
             button_h(mut v, "go", if n == 1 { "Draw 1 picture" } else { "Draw $n pictures" }, .Main, a.can_edit() && a.codex, 28.0, .Paint)
             if a.codex { small(mut v, "time", if mins <= 1 { "About a minute" } else { "About $mins minutes" }, 12.0, DIM) }
         }
-        small(mut v, "note", if a.codex { "Drawn by Codex, from your ChatGPT plan's allowance" } else { "Needs Codex, signed in with ChatGPT" }, 11.5, FAINT)
+        small(mut v, "note", if a.codex { "Drawn by Codex with your ChatGPT plan" } else { "Needs Codex, signed in with ChatGPT" }, 11.5, FAINT)
     }
 }
 
@@ -257,46 +257,79 @@ priv fn about(mut v: ui.View<Msg>, key: str, i: u64, icon: str, color: u32, text
     }
 }
 
-/// The message. The field itself is one line, so a longer message is drawn over it, wrapped.
+/// The message.
 priv fn words_box(a: App, lines: [(u64, u64)], room: f32, h: f32, mut v: ui.View<Msg>) {
-    let many = lines.len > 1
-    let text = a.field.value.clone()
     let hint = if a.talking is .Some(_) { if a.ear { "Listening…" } else { "Turning the microphone on…" } } else if !a.marks.is_empty() { "What should change here?" } else { "Describe your edit…" }
-    v.stack("words", ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
-        let none = ui.Color.clear()
-        let st = v.style(ui.Style { bg: .Some(none), hover_bg: .Some(none), pressed_bg: .Some(none), color: .Some(if many { none } else { rgb(if text.is_empty() { FAINT } else { INK }) }), caret_ink: .Some(if many { none } else { rgb(PICKED) }), pad: ui.Insets { left: 8.0, right: 8.0, top: 8.0, bottom: 4.0 }, font: type_of(COMPOSE_PT, REGULAR), ..ui.Style.plain() })
-        v.text_field("ask", hint, a.field, ui.FieldSpec { h: .Fixed { pt: h }, style: st }, { move change => .Field { change } })
-        if !many { return }
-        // The last seven lines, or the ones around the caret.
-        let caret = a.field.selection.caret
-        let at: u64 = 0
-        for i in 0..lines.len { if caret >= lines[i].0 { at = i } }
-        let first = if lines.len > 7 { std.num.clamp(if at > 5 { at - 5 } else { 0 }, 0, lines.len - 7) } else { 0 }
-        let (s0, s1) = (a.field.selection.start(), a.field.selection.end())
-        let font = type_of(COMPOSE_PT, REGULAR)
-        v.stack("wrapped", ui.Box.fixed(room + 16.0, h)) { mut v =>
-            for i in first..std.num.min(first + 7, lines.len) {
-                let (from, to) = lines[i]
-                let y = 7.0 + (i - first).to_f32() * COMPOSE_LINE
-                if s1 > s0 && s0 < to && s1 > from {
-                    let x0 = v.measure_text(text[from..std.num.max(s0, from)].clone(), font)
-                    let x1 = v.measure_text(text[from..std.num.min(s1, to)].clone(), font)
-                    box_at(mut v, "chosen", i, 8.0 + x0, y, x1 - x0, COMPOSE_LINE, filled_tint(mut v, PICKED, 0.35))
-                }
-                v.col_at("line", i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 8.0, top: y } }) { mut v => small(mut v, "text", text[from..to].clone(), COMPOSE_PT, INK) }
-                if i == at && s0 == s1 { box_at(mut v, "caret", 0, 8.0 + v.measure_text(text[from..std.num.clamp(caret, from, to)].clone(), font), y + 2.0, 1.5, COMPOSE_LINE - 4.0, filled(mut v, PICKED)) }
+    v.stack("words", ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v => long_text(mut v, a.field, hint, lines, room, h, 7, true, .Nothing, .None, { move change => .Field { change } }, { from, to => .Caret { from, to } }) }
+}
+
+/// How `text` breaks in a growing field `w` wide, and how tall that makes the field.
+fn grown(mut v: ui.View<Msg>, text: str, w: f32) -> (Vec<(u64, u64)>, f32) {
+    let lines = fold(mut v, text, type_of(COMPOSE_PT, REGULAR), w - 18.0)
+    let n = std.num.max(lines.len(), 1)
+    (move lines, n.to_f32() * COMPOSE_LINE + 14.0)
+}
+
+/// The place between two letters of `text`, from `from` to `to`, that is closest to `x`.
+priv fn place_at(text: str, from: u64, to: u64, x: f32) -> u64 {
+    let k = from
+    let left: f32 = 0.0
+    while k < to {
+        let next = k + 1
+        while next < to && (text.byte(next) & 0xC0u8) == 0x80u8 { next += 1 }
+        let right = wide(text[from..next].clone(), COMPOSE_PT)
+        if (left + right) / 2.0 >= x { break }
+        left = right
+        k = next
+    }
+    k
+}
+
+/// A text field that grows with what is in it. The field itself is one line, so longer text is drawn
+/// over it, wrapped, `most` lines at a time. `live` shows the caret there, `place` is told when
+/// it gets the keyboard, and `enter` is what Return does.
+fn long_text(mut v: ui.View<Msg>, f: ui.TextField, hint: str, lines: [(u64, u64)], room: f32, h: f32, most: u64, live: bool, place: Writing, move enter: Option<Msg>, send: (move ui.FieldChange) -> Msg, goes: (u64, u64) -> Msg) {
+    let many = lines.len > 1
+    let text = f.value.clone()
+    let none = ui.Color.clear()
+    let st = v.style(ui.Style { bg: .Some(none), hover_bg: .Some(none), pressed_bg: .Some(none), color: .Some(if many { none } else { rgb(if text.is_empty() { FAINT } else { INK }) }), caret_ink: .Some(if many { none } else { rgb(PICKED) }), pad: ui.Insets { left: 8.0, right: 8.0, top: 8.0, bottom: 4.0 }, font: type_of(COMPOSE_PT, REGULAR), ..ui.Style.plain() })
+    v.text_field("ask", hint, f, ui.FieldSpec { h: .Fixed { pt: h }, style: st }, send)
+    if place != .Nothing { v.on_input { move ev => match ev.kind { .Focus => .Send(.Writing { at: place, on: true }), .Blur => .Send(.Writing { at: place, on: false }), _ => .Pass } } }
+    if move enter is .Some(msg) { v.on_key(.Enter, ui.Mods {}, move msg) }
+    if !many { return }
+    // The last lines, or the ones around the caret.
+    let caret = f.selection.caret
+    let at: u64 = 0
+    for i in 0..lines.len { if caret >= lines[i].0 { at = i } }
+    let first = if lines.len > most { std.num.clamp(if at > most - 2 { at - (most - 2) } else { 0 }, 0, lines.len - most) } else { 0 }
+    // Up and Down go from line to line, and to the start and the end from the outer ones.
+    let x = wide(text[lines[at].0..std.num.clamp(caret, lines[at].0, lines[at].1)].clone(), COMPOSE_PT)
+    let up = if at == 0 { 0 } else { place_at(text, lines[at - 1].0, lines[at - 1].1, x) }
+    let down = if at + 1 == lines.len { text.len() } else { place_at(text, lines[at + 1].0, lines[at + 1].1, x) }
+    v.on_key(.Up, ui.Mods {}, goes(up, up))
+    v.on_key(.Down, ui.Mods {}, goes(down, down))
+    let (s0, s1) = (f.selection.start(), f.selection.end())
+    let font = type_of(COMPOSE_PT, REGULAR)
+    v.stack("wrapped", ui.Box.fixed(room + 16.0, h)) { mut v =>
+        for i in first..std.num.min(first + most, lines.len) {
+            let (from, to) = lines[i]
+            let y = 7.0 + (i - first).to_f32() * COMPOSE_LINE
+            if s1 > s0 && s0 < to && s1 > from {
+                let x0 = v.measure_text(text[from..std.num.max(s0, from)].clone(), font)
+                let x1 = v.measure_text(text[from..std.num.min(s1, to)].clone(), font)
+                box_at(mut v, "chosen", i, 8.0 + x0, y, x1 - x0, COMPOSE_LINE, filled_tint(mut v, PICKED, 0.35))
             }
+            v.col_at("line", i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 8.0, top: y } }) { mut v => small(mut v, "text", text[from..to].clone(), COMPOSE_PT, INK) }
+            if live && i == at && s0 == s1 { box_at(mut v, "caret", 0, 8.0 + v.measure_text(text[from..std.num.clamp(caret, from, to)].clone(), font), y + 2.0, 1.5, COMPOSE_LINE - 4.0, filled(mut v, PICKED)) }
         }
-        v.rect("place", ui.Box { style: filled_clear(mut v), ..ui.Box.fixed(room + 16.0, h) })
-        v.on_drag { ev =>
-            if !(ev.kind is .Start) { return .None }
-            let i = first + std.num.max((ev.y - ev.rect.y - 7.0) / COMPOSE_LINE, 0.0).to_u64()
-            let (from, to) = lines[std.num.min(i, lines.len - 1)]
-            let x = ev.x - ev.rect.x - 8.0
-            let k = from
-            while k < to && wide(text[from..k + 1].clone(), COMPOSE_PT) < x { k += 1; while k < to && (text.byte(k) & 0xC0u8) == 0x80u8 { k += 1 } }
-            .Some(.Caret { at: k })
-        }
+    }
+    v.rect("place", ui.Box { style: filled_clear(mut v), ..ui.Box.fixed(room + 16.0, h) })
+    v.on_drag { ev =>
+        if ev.kind is .End || ev.kind is .Cancel { return .None }
+        let i = first + std.num.max((ev.y - ev.rect.y - 7.0) / COMPOSE_LINE, 0.0).to_u64()
+        let (from, to) = lines[std.num.min(i, lines.len - 1)]
+        let k = place_at(text, from, to, ev.x - ev.rect.x - 8.0)
+        .Some(goes(if ev.kind is .Start { k } else { f.selection.anchor }, k))
     }
 }
 fn filled_tint(mut v: ui.View<Msg>, color: u32, share: f32) -> ui.StyleId { v.style(ui.Style { bg: .Some(tint(color, share)), radius: 3.0, ..ui.Style.plain() }) }

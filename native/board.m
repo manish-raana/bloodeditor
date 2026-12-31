@@ -264,40 +264,44 @@ uint64_t be_board_path(uint8_t *out, size_t cap) { @autoreleasepool { return be_
 
 #define CARD_W 320
 #define CARD_H 200
-static NSMutableArray<NSArray *> *cards; // [path, pixels], only touched on the main thread
+static NSMutableArray<NSArray *> *cards; // [path, pixels, width, height], only touched on the main thread
 
-// Makes a small picture of a video or picture file. A tall one is shown whole, on black.
-void be_card(const uint8_t *path, size_t n) {
+// Makes a picture of a video or picture file for the window. At 0 by 0 it is a card, where a tall one is
+// shown whole, on black. Any other size is filled, as it would be in the video.
+void be_card(const uint8_t *path, size_t n, int32_t w, int32_t h) {
     @autoreleasepool {
         static dispatch_queue_t q; static dispatch_once_t once;
         dispatch_once(&once, ^{ q = dispatch_queue_create("bloodeditor.cards", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); cards = [NSMutableArray array]; });
         NSString *p = be_str(path, n);
+        BOOL big = w > 0 && h > 0;
+        size_t W = big ? w : CARD_W, H = big ? h : CARD_H;
         dispatch_async(q, ^{ @autoreleasepool {
             CGImageRef im = NULL;
             UTType *type = [UTType typeWithFilenameExtension:p.pathExtension];
-            if ([type conformsToType:UTTypeImage]) im = load_picture(p, 700);
+            if ([type conformsToType:UTTypeImage]) im = load_picture(p, big ? 2400 : 700);
             else {
                 AVAssetImageGenerator *g = [AVAssetImageGenerator assetImageGeneratorWithAsset:[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:p] options:nil]];
                 g.appliesPreferredTrackTransform = YES; g.maximumSize = CGSizeMake(700, 700);
                 im = be_picture(g, 1);
             }
             if (!im) return;
-            NSMutableData *px = [NSMutableData dataWithLength:CARD_W * CARD_H * 4];
+            NSMutableData *px = [NSMutableData dataWithLength:W * H * 4];
             CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            CGContextRef c = CGBitmapContextCreate(px.mutableBytes, CARD_W, CARD_H, 8, CARD_W * 4, cs, (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+            CGContextRef c = CGBitmapContextCreate(px.mutableBytes, W, H, 8, W * 4, cs, (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
             CGColorSpaceRelease(cs);
-            CGFloat iw = CGImageGetWidth(im), ih = CGImageGetHeight(im), k = ih > iw ? CARD_H / ih : MAX(CARD_W / iw, CARD_H / ih);
+            CGFloat iw = CGImageGetWidth(im), ih = CGImageGetHeight(im), k = ih > iw && !big ? H / ih : MAX(W / iw, H / ih);
             CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
-            CGContextSetRGBFillColor(c, 0, 0, 0, 1); CGContextFillRect(c, CGRectMake(0, 0, CARD_W, CARD_H));
-            CGContextDrawImage(c, CGRectMake((CARD_W - iw * k) / 2, (CARD_H - ih * k) / 2, iw * k, ih * k), im);
+            CGContextSetRGBFillColor(c, 0, 0, 0, 1); CGContextFillRect(c, CGRectMake(0, 0, W, H));
+            CGContextDrawImage(c, CGRectMake((W - iw * k) / 2, (H - ih * k) / 2, iw * k, ih * k), im);
             CGContextRelease(c); CGImageRelease(im);
             uint8_t *b = px.mutableBytes;
             for (size_t i = 3; i < px.length; i += 4) b[i] = 255;
-            dispatch_async(dispatch_get_main_queue(), ^{ [cards addObject:@[p, px]]; });
+            dispatch_async(dispatch_get_main_queue(), ^{ [cards addObject:@[p, px, @(W), @(H)]]; });
         }});
     }
 }
 uint64_t be_card_next(uint8_t *out, size_t cap) { @autoreleasepool { return cards.count ? be_copy(cards[0][0], out, cap) : 0; } }
+uint64_t be_card_size(void) { return cards.count ? [cards[0][2] unsignedLongLongValue] << 32 | [cards[0][3] unsignedLongLongValue] : 0; }
 int32_t be_card_take(uint8_t *out, size_t cap) {
     @autoreleasepool {
         if (!cards.count) return 0;

@@ -1,0 +1,234 @@
+/// Keeping people's work safe, the menus, and the first screen.
+namespace bloodeditor
+
+priv fn begun() -> App { let a = App {}; step(mut a, .Sized { w: 1280.0, h: 840.0 }); a }
+priv fn talking() -> App {
+    let a = begun()
+    step(mut a, .Opened { session: Session.new("/a/clip.mp4", 6.0, 1080.0, 1920.0), env: loud(talk()), fps: 30.0 })
+    step(mut a, .Heard { words: talk() })
+    a.todo = []
+    a
+}
+priv fn has_act(rows: [Act], label: str) -> bool { rows.any({ r => r.label == label && r.on }) }
+/// Where the middle of clip `i` is in the window.
+priv fn clip_at(a: App, i: u64) -> (f32, f32) { (NAMES_W + a.x_of((a.pieces[i].at + 0.5)), a.top_h() + a.body_h() + TOOLS_H + a.tracks().video.y + 24.0) }
+
+test "edits that don't fit the file are put aside, never written over" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty } {
+        assert !set_aside("/a/clip.mp4")
+        let s = Session.new("/a/clip.mp4", 6.0, 10.0, 10.0)
+        let _ = s.add(Plan { max_pause: 0.4 }, "Silences cut")
+        s.save()?
+        let old = std.sys.Fs.read_text(file_for("/a/clip.mp4"))?
+        assert set_aside("/a/clip.mp4")
+        assert Session.saved("/a/clip.mp4") is .None
+        assert std.sys.Fs.read_text("${file_for("/a/clip.mp4")}.kept")? == old
+        // A second one doesn't replace the first.
+        Session.new("/a/clip.mp4", 9.0, 10.0, 10.0).save()?
+        assert set_aside("/a/clip.mp4")
+        assert std.sys.Fs.read_text("${file_for("/a/clip.mp4")}.kept")? == old
+        assert std.sys.Fs.exists("${file_for("/a/clip.mp4")}.kept 2")?
+        // What was put aside isn't in the list of videos.
+        assert saved_items().is_empty()
+    }
+}
+
+test "a video that was moved keeps its edits" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty } {
+        let s = Session.new("/a/clip.mp4", 6.0, 10.0, 10.0)
+        let _ = s.add(Plan { max_pause: 0.4 }, "Silences cut")
+        s.save()?
+        let list = saved_items()
+        assert list.len() == 1 && list[0].missing
+        assert moved_from(list, "/b/clip.mp4", 6.0) == .Some("/a/clip.mp4")
+        assert moved_from(list, "/b/clip.mp4", 7.0) is .None
+        assert moved_from(list, "/b/other.mp4", 6.0) is .None
+        let .Some(m) = follow_move("/a/clip.mp4", "/b/clip.mp4") else { assert false; return }
+        assert m.path == "/b/clip.mp4" && m.versions.len() == 2
+        assert Session.reopen("/b/clip.mp4", 6.0) == .Some(m)
+        assert Session.saved("/a/clip.mp4") is .None
+        // Finding the same file again changes nothing.
+        assert follow_move("/b/clip.mp4", "/b/clip.mp4") is .Some(_) && Session.saved("/b/clip.mp4") is .Some(_)
+    }
+}
+
+test "a video that isn't there asks where it is, and then opens" {
+    let a = begun()
+    a.library = [Item { path: "/a/clip.mp4", title: "clip", duration: 6.0, length: 6.0, versions: 2, edited: 1, missing: true }]
+    a.todo = []
+    step(mut a, .OpenClip { path: "/a/clip.mp4" })
+    assert a.todo == [Do.FindClip { path: "/a/clip.mp4" }] && a.stage != .Opening
+    a.todo = []
+    step(mut a, .Moved { from: "/a/clip.mp4", to: "/b/new name.mp4" })
+    assert a.moved == .Some("/a/clip.mp4") && a.todo.any({ d => d == Do.Import { path: "/b/new name.mp4" } })
+    // The next one that opens has nothing to do with it.
+    step(mut a, .Trouble { why: "That file has no video I can open." })
+    assert a.moved is .None && a.library.len() == 1
+    let b = begun()
+    b.library = a.library.clone()
+    step(mut b, .Back { path: "/a/clip.mp4" })
+    assert !b.library[0].missing && b.todo.any({ d => d == Do.Import { path: "/a/clip.mp4" } })
+}
+
+test "quitting asks first only while something would be lost" {
+    let a = talking()
+    step(mut a, .Quit)
+    assert a.todo == [Do.Quit] && !a.quitting
+    a.todo = []
+    a.saving = .Running { done: 0.3 }
+    step(mut a, .Quit)
+    assert a.quitting && a.todo.is_empty()
+    act(mut a, [.Key { key: .Escape, mods: ui.Mods {} }])
+    assert !a.quitting && a.todo.is_empty()
+    step(mut a, .Quit)
+    step(mut a, .QuitNow)
+    assert a.todo == [Do.Quit]
+    let b = drawing_one()
+    step(mut b, .Quit)
+    assert b.quitting
+}
+priv fn drawing_one() -> App { let a = App { codex: true, painting: ["/m/River/picture 1.png"] }; step(mut a, .Sized { w: 1280.0, h: 840.0 }); a }
+
+test "a video without speech can be listened to again, one with words can't" {
+    let a = talking()
+    step(mut a, .Relisten)
+    assert !a.listening && a.todo.is_empty()
+    let b = begun()
+    step(mut b, .Opened { session: Session.new("/a/quiet.mp4", 6.0, 10.0, 10.0), env: [], fps: 30.0 })
+    step(mut b, .Heard { words: [] })
+    b.todo = []
+    step(mut b, .Relisten)
+    assert b.listening && b.todo.any({ d => d is .Listen })
+    step(mut b, .Heard { words: talk() })
+    assert b.session.heard().len() == 5 && b.can_edit()
+}
+
+test "other trouble while listening doesn't end the listening" {
+    let a = begun()
+    step(mut a, .Opened { session: Session.new("/a/clip.mp4", 6.0, 10.0, 10.0), env: loud(talk()), fps: 30.0 })
+    step(mut a, .Trouble { why: KEPT })
+    assert a.listening && a.session.words is .None
+    step(mut a, .Unheard { why: "No." })
+    assert !a.listening && a.can_edit()
+}
+
+test "the menu bar offers only what makes sense" {
+    let a = begun()
+    let bar = a.menu_bar()
+    let count: u64 = 0
+    for g in bar { count += g.acts.len() }
+    assert count <= 64
+    let names = menu_wire(bar)
+    assert has_act(bar[0].acts, "Open…") && !has_act(bar[0].acts, "Export…") && !has_act(bar[1].acts, "Split at Playhead")
+    let b = talking()
+    let now = b.menu_bar()
+    // The Mac reads the names once, so they can't change.
+    assert menu_wire(now) == names && menu_wire(opened_board().menu_bar()) == names
+    assert has_act(now[0].acts, "Export…") && has_act(now[1].acts, "Split at Playhead") && !has_act(now[1].acts, "Undo Change")
+    let (on, ticked) = menu_bits(now)
+    assert on > 0 && ticked > 0
+    assert menu_pick(now, 2) is .Some(.PickClip) && menu_pick(now, 4) is .None && menu_pick(bar, 8) is .None && menu_pick(now, 999) is .None
+    b.exporting = true
+    assert !has_act(b.menu_bar()[1].acts, "Split at Playhead")
+}
+priv fn opened_board() -> App { let a = App { codex: true }; step(mut a, .Sized { w: 1280.0, h: 840.0 }); step(mut a, .Opened { session: new_board("/m/River/River.board", ShotList { title: "T", style: "S", cast: "", shots: [ListShot { name: "One", see: "A river", say: "Hello.", seconds: 4.0 }, ListShot { name: "Two", see: "A stone", say: "", seconds: 3.0 }] }, "a river", 1), env: [], fps: 30.0 }); step(mut a, .Built { shots: a.plan.shots.clone() }); a.todo = []; a }
+
+test "a right-click on a clip selects it and offers to cut it out" {
+    let a = talking()
+    let (x, y) = clip_at(a, 0)
+    step(mut a, .RightClick { x, y })
+    assert a.menu == .Context && a.pick is .Clips { spans: _ }
+    let rows = a.context()
+    assert has_act(rows, "Cut this out") && has_act(rows, "Zoom in on this")
+    let at: f32 = 0.0
+    let (mx, my, _) = a.context_at()
+    for r in rows { if r.label == "Zoom in on this" { break }; at += if r.label.is_empty() { 9.0 } else { 28.0 } }
+    act(mut a, [.Down { x: mx + 40.0, y: my + at + 18.0 }, .Up { x: mx + 40.0, y: my + at + 18.0 }])
+    assert a.plan.zooms.len() == 1 && a.menu == .None
+    // On nothing it is about the moment, and near the edge it stays inside.
+    step(mut a, .RightClick { x: 1275.0, y: 835.0 })
+    let (ex, ey, wide) = a.context_at()
+    assert ex + wide <= 1280.0 && ey < 835.0
+}
+
+test "a right-click on a shot, a video and a picture" {
+    let a = opened_board()
+    let (x, y) = clip_at(a, 1)
+    step(mut a, .RightClick { x, y })
+    assert a.pick is .Shot { id: _ } && has_act(a.context(), "Move earlier") && !has_act(a.context(), "Move later") && has_act(a.context(), "Delete this shot")
+    step(mut a, .Escape)
+    let b = begun()
+    b.library = [Item { path: "/a/clip.mp4", title: "clip", duration: 6.0, length: 6.0, versions: 2, edited: 1, missing: true }]
+    // Nothing under the pointer, nothing to offer.
+    step(mut b, .RightClick { x: 600.0, y: 300.0 })
+    assert b.menu == .None
+    step(mut b, .Under { what: .Video { path: "/a/clip.mp4" } })
+    step(mut b, .RightClick { x: 600.0, y: 300.0 })
+    assert b.menu == .Context && has_act(b.context(), "Find the file…") && !has_act(b.context(), "Show in Finder")
+    step(mut a, .Have { files: ["/m/River/picture 2.png", "/m/River/picture 9.png"] })
+    step(mut a, .Under { what: .File { path: "/m/River/picture 9.png" } })
+    step(mut a, .RightClick { x: 90.0, y: 300.0 })
+    assert has_act(a.context(), "See it large") && has_act(a.context(), "Show in Finder")
+}
+
+test "moving over a card in the media panel says what it is" {
+    let a = talking()
+    act(mut a, [.Move { x: 70.0, y: a.top_h() + PANEL_TABS_H + 39.0 + 40.0 }])
+    assert a.under == .File { path: "/a/clip.mp4" }
+}
+
+test "the list of shortcuts opens with its key and closes with Escape" {
+    let a = talking()
+    act(mut a, [.Key { key: .Char { ch: 47u32 }, mods: ui.Mods { cmd: true } }])
+    assert a.helping
+    // Keys don't reach what is behind it.
+    act(mut a, [.Key { key: .Backspace, mods: ui.Mods {} }])
+    assert a.helping && a.session.versions.len() == 1
+    act(mut a, [.Key { key: .Escape, mods: ui.Mods {} }])
+    assert !a.helping
+}
+
+test "the assistant that is there is the one that is used" {
+    let a = begun()
+    step(mut a, .Tools { claude: false, codex: true })
+    assert a.settings.model == "codex" && a.codex
+    step(mut a, .Tools { claude: true, codex: false })
+    assert a.settings.model == ""
+    a.settings.model = "opus"
+    step(mut a, .Tools { claude: true, codex: true })
+    assert a.settings.model == "opus"
+}
+
+test "every new screen has a name for everything on it" {
+    let a = begun()
+    assert a.is_new() && twins(a) == 0
+    a.library = [Item { path: "/a/clip.mp4", title: "clip", duration: 6.0, length: 6.0, versions: 2, edited: 1, missing: true }]
+    assert !a.is_new() && twins(a) == 0
+    a.helping = true
+    assert twins(a) == 0
+    let b = talking()
+    let (x, y) = clip_at(b, 0)
+    step(mut b, .RightClick { x, y })
+    assert twins(b) == 0
+    b.saving = .Running { done: 0.2 }
+    step(mut b, .Quit)
+    assert twins(b) == 0
+}
+
+test "captions show along the whole of a long video" {
+    let a = begun()
+    let words: Vec<Word> = []
+    for i in 0..1500u64 { let t = i.to_f64() * 0.8; words.push(Word { s: t, e: t + 0.5, t: if i % 3 == 2 { "end." } else { "word" } }) }
+    step(mut a, .Opened { session: Session.new("/a/long.mp4", 1200.0, 1080.0, 1920.0), env: [], fps: 30.0 })
+    step(mut a, .Heard { words })
+    assert a.lines.len() > 400
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 840.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, draw)
+    let far: f32 = 0.0
+    let d = w.slab.v.decl
+    let tr = a.tracks()
+    let top = a.top_h() + a.body_h() + TOOLS_H + tr.text.y
+    for i in 0..d.id.len() { let r = w.slab.laid.target[i]; if r.y > top - 1.0 && r.y < top + 2.0 && r.w < 60.0 { far = std.num.max(far, r.x) } }
+    assert far > NAMES_W + a.lane_w() * 0.95
+}

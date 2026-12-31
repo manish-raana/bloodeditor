@@ -11,6 +11,8 @@ pub struct Item {
     versions: u64
     /// When it was last open, in seconds since 1970.
     edited: u64
+    /// The file isn't where it was.
+    missing: bool = false
     /// The image slot with its picture, or 0 when there is none left.
     slot: u32 = 0u32
 }
@@ -35,7 +37,7 @@ pub fn free_slot(items: [Item]) -> u32 {
     0u32
 }
 
-/// The saved videos, the last opened first. Ones whose clip has gone are left out.
+/// The saved videos, the last opened first. One whose file has gone stays, so its edits can be found again.
 pub fn saved_items() -> Vec<Item> needs { std.sys.Env, std.sys.Fs } {
     let dir = "${data_dir()}/projects"
     let files = try { std.sys.Fs.list(dir)? } catch { _ => return [] }
@@ -46,7 +48,9 @@ pub fn saved_items() -> Vec<Item> needs { std.sys.Env, std.sys.Fs } {
         let s = try { std.json.decode<Session>(text)? } catch { _ => continue }
         if s.hidden || s.versions.is_empty() { continue }
         let here = try { std.sys.Fs.exists(s.path)? } catch { _ => false }
-        if here { found.push(item_of(s, 0u32)) }
+        let it = item_of(s, 0u32)
+        it.missing = !here
+        found.push(it)
     }
     let out: Vec<Item> = []
     while !found.is_empty() {
@@ -54,11 +58,19 @@ pub fn saved_items() -> Vec<Item> needs { std.sys.Env, std.sys.Fs } {
         for i in 1..found.len() { if found[i].edited > found[best].edited { best = i } }
         let it = found[best].clone()
         found = [found[i].clone() for i in 0..found.len() if i != best]
-        it.slot = free_slot(out)
+        if !it.missing { it.slot = free_slot(out) }
         out.push(it)
     }
     out
 }
+
+/// The missing video that `path` must be: the same name and the same length, in another folder.
+pub fn moved_from(items: [Item], path: str, duration: f64) -> Option<str> {
+    let name = last_name(path)
+    for it in items { let off = it.duration - duration; if it.missing && last_name(it.path) == name && off < 0.002 && off > -0.002 { return .Some(it.path.clone()) } }
+    .None
+}
+priv fn last_name(path: str) -> str { let parts = path.split("/"); parts[parts.len() - 1].clone() }
 
 /// Whether a video called `title` is what someone typing `find` is after.
 pub fn matches(title: str, find: str) -> bool { find.trim().is_empty() || lower(title).contains(lower(find.trim())) }

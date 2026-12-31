@@ -32,6 +32,9 @@ pub struct BoardFile { width: f64, height: f64, plan: Plan }
 pub const SHORTEST_SHOT: f64 = 1.0
 pub const LONGEST_SHOT: f64 = 20.0
 const MOST_SHOTS: u64 = 40
+/// The longest description and line that are kept whole, in bytes.
+const MOST_SEE: u64 = 900
+const MOST_SAY: u64 = 600
 /// The quiet at both ends of a shot.
 const LEAD: f64 = 0.2
 const TAIL: f64 = 0.3
@@ -225,12 +228,12 @@ pub fn apply_shot(mut p: Plan, o: Op, last: u64) fails { BadOp } {
     }
     if o.op == "shot_add" {
         if shots.len() >= MOST_SHOTS { fail BadOp { why: "a storyboard has at most $MOST_SHOTS shots" } }
-        let see = clipped(o.text ?? "", 900)
+        let see = clipped(o.text ?? "", MOST_SEE)
         if see.is_empty() { fail BadOp { why: "what the new shot shows is missing" } }
         let id: u64 = 0
         for s in shots { id = std.num.max(id, s.id) }
         // Ids of removed shots may come back in an older version, so their number isn't used again.
-        let say = clipped(o.line ?? "", 600)
+        let say = clipped(o.line ?? "", MOST_SAY)
         let secs = shot_secs(std.num.max(o.seconds ?? 3.0, if o.seconds is .Some(_) { 0.0 } else { talk_time(say) }))
         let s = Shot { id: std.num.max(id, next) + 1, name: clipped(o.name ?? "New shot", 40), see, say, secs, art: art_name(next) }
         let at: u64 = if o.shot is .Some(k) { if k == 0 { 0 } else { let .Some(i) = shot_index(shots, k) else { fail BadOp { why: "that shot isn't there" } }; i + 1 } } else { shots.len() }
@@ -241,7 +244,7 @@ pub fn apply_shot(mut p: Plan, o: Op, last: u64) fails { BadOp } {
     let .Some(i) = shot_index(shots, id) else { fail BadOp { why: "that shot isn't there" } }
     match o.op {
         "shot" => {
-            let see = clipped(o.text ?? "", 900)
+            let see = clipped(o.text ?? "", MOST_SEE)
             if see.is_empty() { fail BadOp { why: "what the shot shows is missing" } }
             shots[i].see = see
             if o.name is .Some(n) { if !n.trim().is_empty() { shots[i].name = clipped(n, 40) } }
@@ -251,7 +254,7 @@ pub fn apply_shot(mut p: Plan, o: Op, last: u64) fails { BadOp } {
         // Another go at the same picture starts from the reference, not from the one that wasn't liked.
         "shot_redraw" => { shots[i].art = art_name(next); shots[i].was = "" }
         "shot_line" => {
-            shots[i].say = clipped(o.text ?? "", 600)
+            shots[i].say = clipped(o.text ?? "", MOST_SAY)
             // A longer line gets the time it needs; a shorter one leaves the shot as it is.
             if o.seconds is .None { shots[i].secs = std.num.max(shots[i].secs, shot_secs(std.num.min(talk_time(shots[i].say), LONGEST_SHOT))) }
         }
@@ -492,6 +495,7 @@ pub fn glide_label(g: str) -> str { match g { "out" => "Out", "left" => "Left", 
 /// The storyboard at `path` with its versions, or as its file has it when it comes from elsewhere.
 pub fn board_session(path: str) -> Option<Session> needs { std.sys.Env, std.sys.Fs } {
     if Session.saved(path) is .Some(s) { if !s.plan().shots.is_empty() { return .Some(s) } }
+    let _ = set_aside(path)
     let text = try { std.sys.Fs.read_text(path)? } catch { _ => return .None }
     let f = try { std.json.decode<BoardFile>(text)? } catch { _ => return .None }
     if f.plan.shots.is_empty() || f.width < 16.0 || f.height < 16.0 { return .None }

@@ -1,6 +1,6 @@
 Package {
     name: "bloodeditor"
-    version: "0.2.0"
+    version: "1.0.0"
     entry: "bloodeditor.main"
     src: "."
     deps: [
