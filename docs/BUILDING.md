@@ -21,10 +21,11 @@ Blood Editor is written for 0.0.28 and hasn't been tried with a newer one. Versi
 blood toolchain install 0.0.28
 ```
 
-`build.sh` then uses 0.0.28, whichever version is your default. For other commands, name it in front:
+`package.blood` names this version, so every `blood` command here uses it, whichever version is your default. To move to another one, change it
+in `package.blood` and `build.sh`, then update Blood's packages:
 
 ```sh
-BLOOD_TOOLCHAIN=0.0.28 blood test
+blood pkg update
 ```
 
 ## Build and run
