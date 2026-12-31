@@ -33,6 +33,30 @@ For a video recorded elsewhere, say or press "Follow spoken commands". The comma
 
 macOS asks for the microphone and the screen the first time. A new build may have to ask again, because the app is only signed for this Mac.
 
+## Storyboards
+
+Plan a video as a list of shots before making it. On the first screen press Storyboard, say what the video is about and how many shots it has, and press Write shot list. Claude (or Codex, whichever you picked) writes what is seen and said in each shot and how long it lasts. It opens as cards on the timeline, so you can play it through with captions right away.
+
+Draw pictures then makes one still for each shot. They are drawn by Codex with your ChatGPT sign-in and count toward your plan's allowance; there is no API key. Each takes a little under a minute, three at a time. A reference picture of the people and the place is drawn first and goes with every shot, so they look the same throughout.
+
+| To | Do this |
+| --- | --- |
+| Change a picture | Select the shot and say "make it a close-up". Only that shot is drawn again |
+| Reorder | Drag a shot along the timeline, or "move shot 4 to the start" |
+| Make it longer or shorter | Drag its right edge, use Length in Properties, or "make shot 2 shorter" |
+| Change what is said | Type it in Properties, or ask |
+| Add, remove | "Add a shot of the boat after shot 3"; Delete |
+
+Titles, zooms, music, markers and export work as on any video, and titles and zooms move with the shot they are on. Undo brings back earlier pictures without drawing them again. The pictures and a `.board` file are in `~/Movies/Blood Editor/`, in a folder with the storyboard's name.
+
+Your description goes to the assistant, and the shot descriptions and reference pictures go to OpenAI. The stills drift slowly; moving video isn't made yet, and lines are shown as captions, not spoken.
+
+## The media panel
+
+The left side shows what the open video is made of. Each card has how often it is used and how long it lasts. Switch between cards and a list, or to **Videos** for everything else you have opened. The first button in the title bar hides the panel.
+
+In a storyboard, a click on a card selects its shot. Under **Not in the video** are the reference, pictures that were replaced and ones you brought in: select a shot, then click one to use it there. **Import** adds your own pictures (PNG, JPEG, HEIC, WebP, TIFF) or a song, and so does dropping them on the window. They are copied into the storyboard's folder.
+
 ## Saying a request
 
 Press the microphone beside the message (⌘J) and say what should change. It is sent when you pause. Esc forgets it.

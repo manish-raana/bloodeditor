@@ -12,9 +12,9 @@ Package {
     ffi: Ffi {
         symbols: ["be_*", "blood_mac_set_external_texture"]
         macos: Link {
-            c_sources: ["native/media.m", "native/text.m", "native/motion.m", "native/sound.m", "native/tone.m", "native/edit.m", "native/timeline.m", "native/export.m", "native/window.m"]
+            c_sources: ["native/media.m", "native/text.m", "native/motion.m", "native/sound.m", "native/tone.m", "native/edit.m", "native/timeline.m", "native/export.m", "native/board.m", "native/window.m"]
             c_flags: ["-fobjc-arc", "-Wall"]
-            frameworks: ["Accelerate", "AVFoundation", "AppKit", "AudioToolbox", "CoreImage", "CoreMedia", "CoreText", "CoreVideo", "ImageIO", "MediaToolbox", "QuartzCore", "UniformTypeIdentifiers", "Vision"]
+            frameworks: ["Accelerate", "AVFoundation", "AppKit", "AudioToolbox", "CoreImage", "CoreMedia", "CoreText", "CoreVideo", "ImageIO", "MediaToolbox", "QuartzCore", "UniformTypeIdentifiers", "VideoToolbox", "Vision"]
         }
     }
 }

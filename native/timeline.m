@@ -21,7 +21,7 @@ CGContextRef be_pixels_context(CVPixelBufferRef px) {
 
 typedef struct { double a, b, at; } Piece;
 static NSData *pieces;
-static struct { double from, pps; int w, vh, ah, muted; } view;
+static struct { double from, pps; int w, vh, head, ah, muted; } view;
 static BOOL dirty; static double drawn_at;
 static CVPixelBufferRef strip_buf, wave_buf; static BOOL strip_new, wave_new;
 
@@ -59,15 +59,30 @@ static void fetch(void) {
     }});
 }
 
+// A clip's card, in pixels: rounded, with a hairline of the track's colour round it.
+static CGPathRef card(double x0, double x1, int H) {
+    CGRect r = CGRectMake(x0 * 2 + 1, 0, MAX((x1 - x0) * 2 - 2, 2), H);
+    CGFloat rad = MIN(10, r.size.width / 2);
+    return CGPathCreateWithRoundedRect(r, rad, rad, NULL);
+}
+static void card_edge(CGContextRef g, double x0, double x1, int H, CGFloat red, CGFloat green, CGFloat blue) {
+    if (x1 - x0 < 4) return;
+    CGRect r = CGRectInset(CGRectMake(x0 * 2 + 1, 0, (x1 - x0) * 2 - 2, H), 1, 1);
+    CGFloat rad = MIN(9, r.size.width / 2);
+    CGPathRef p = CGPathCreateWithRoundedRect(r, rad, rad, NULL);
+    CGContextSetRGBStrokeColor(g, red, green, blue, 1); CGContextSetLineWidth(g, 2);
+    CGContextAddPath(g, p); CGContextStrokePath(g); CGPathRelease(p);
+}
+
 static void draw_strip(void) {
     BEClip *c = be_clip();
-    int W = view.w * 2, H = view.vh * 2;
+    int W = view.w * 2, H = view.vh * 2, film = (view.vh - view.head) * 2; // the name strip is above the film
     CVPixelBufferRef px = be_pixels(W, H);
     if (!px) return;
     CVPixelBufferLockBaseAddress(px, 0);
     CGContextRef g = be_pixels_context(px);
     CGContextClearRect(g, CGRectMake(0, 0, W, H));
-    double cell = MAX(view.vh * c.size.width / c.size.height, 16); // points
+    double cell = MAX((view.vh - view.head) * c.size.width / c.size.height, 16); // points
     double q = exp2(floor(log2(cell / view.pps))); // seconds between kept frames at this zoom
     const Piece *ps = pieces.bytes; NSUInteger n = pieces.length / sizeof(Piece);
     [wanted removeAllObjects];
@@ -75,13 +90,16 @@ static void draw_strip(void) {
         double x0 = (ps[i].at - view.from) * view.pps, x1 = x0 + (ps[i].b - ps[i].a) * view.pps;
         if (x1 < 0 || x0 > view.w) continue;
         CGContextSaveGState(g);
-        CGRect r = CGRectMake(x0 * 2 + (i ? 1 : 0), 0, MAX((x1 - x0) * 2 - 2, 2), H);
-        CGFloat rad = MIN(8, r.size.width / 2);
-        CGPathRef path = CGPathCreateWithRoundedRect(r, rad, rad, NULL);
+        CGPathRef path = card(x0, x1, H);
+        CGRect r = CGPathGetBoundingBox(path);
         CGContextAddPath(g, path); CGContextClip(g); CGPathRelease(path);
-        CGContextSetRGBFillColor(g, 0.165, 0.165, 0.18, 1); CGContextFillRect(g, r);
+        CGContextSetRGBFillColor(g, 0.157, 0.169, 0.271, 1); CGContextFillRect(g, r);
         for (int k = MAX(0, (int)floor(-x0 / cell)); x0 + k * cell < MIN(x1, view.w); k++) {
             double src = ps[i].a + (k + 0.5) * cell / view.pps, key = round(MIN(src, ps[i].b) / q) * q;
+            // The nearest kept frame can lie past a clip's end or before its start, in another shot.
+            // A read may be off by 0.12 s, so it also keeps that far from both ends.
+            if (key > ps[i].b - 0.13) key -= q; else if (key < ps[i].a + 0.13) key += q;
+            if (key > ps[i].b - 0.13 || key < ps[i].a + 0.13) key = (ps[i].a + ps[i].b) / 2;
             id im = [frames() objectForKey:[NSString stringWithFormat:@"%p|%@", c, @(key)]];
             if (!im) {
                 [wanted addObject:@(key)];
@@ -89,9 +107,10 @@ static void draw_strip(void) {
                 for (int up = 1; up <= 5 && !im; up++) { double qq = q * (1 << up); im = [frames() objectForKey:[NSString stringWithFormat:@"%p|%@", c, @(round(key / qq) * qq)]]; }
             }
             if (!im || im == NSNull.null) continue;
-            CGContextDrawImage(g, CGRectMake((x0 + k * cell) * 2, 0, cell * 2 + 0.5, H), (__bridge CGImageRef)im);
+            CGContextDrawImage(g, CGRectMake((x0 + k * cell) * 2, 0, cell * 2 + 0.5, film), (__bridge CGImageRef)im);
         }
         CGContextRestoreGState(g);
+        card_edge(g, x0, x1, H, 0.361, 0.408, 0.671);
     }
     CGContextRelease(g);
     CVPixelBufferUnlockBaseAddress(px, 0);
@@ -116,12 +135,11 @@ static void draw_wave(void) {
     for (NSUInteger i = 0; i < n; i++) {
         double x0 = (ps[i].at - view.from) * view.pps, x1 = x0 + (ps[i].b - ps[i].a) * view.pps;
         if (x1 < 0 || x0 > view.w) continue;
-        CGRect r = CGRectMake(x0 * 2 + (i ? 1 : 0), 0, MAX((x1 - x0) * 2 - 2, 2), H);
-        CGFloat rad = MIN(8, r.size.width / 2);
-        CGPathRef path = CGPathCreateWithRoundedRect(r, rad, rad, NULL);
+        CGPathRef path = card(x0, x1, H);
+        CGRect r = CGPathGetBoundingBox(path);
         CGContextSaveGState(g);
         CGContextAddPath(g, path); CGContextClip(g); CGPathRelease(path);
-        if (view.muted) CGContextSetRGBFillColor(g, 0.14, 0.14, 0.155, 1); else CGContextSetRGBFillColor(g, 0.133, 0.161, 0.212, 1);
+        if (view.muted) CGContextSetRGBFillColor(g, 0.098, 0.098, 0.133, 1); else CGContextSetRGBFillColor(g, 0.078, 0.114, 0.192, 1);
         CGContextFillRect(g, r);
         if (view.muted) CGContextSetRGBFillColor(g, 0.33, 0.33, 0.36, 1); else CGContextSetRGBFillColor(g, 0.455, 0.608, 0.859, 1);
         // Bars sit on a grid fixed to the clip, so they don't shimmer while scrolling.
@@ -134,6 +152,7 @@ static void draw_wave(void) {
             CGContextFillRect(g, CGRectMake((x0 + b * step) * 2 + 1, (H - h) / 2, 4, h));
         }
         CGContextRestoreGState(g);
+        if (view.muted) card_edge(g, x0, x1, H, 0.2, 0.2, 0.267); else card_edge(g, x0, x1, H, 0.196, 0.286, 0.463);
     }
     CGContextRelease(g);
     CVPixelBufferUnlockBaseAddress(px, 0);
@@ -143,12 +162,13 @@ static void draw_wave(void) {
 
 // The clips on the timeline (a, b and at for each), then the part of it that is on screen: `from`
 // seconds at the left edge, `pps` points per second, and the tracks' sizes in points.
-void be_timeline(const double *list, size_t n, double from, double pps, double w, double vh, double ah, int32_t muted) {
+// `head` is the strip for the name at the top of each clip.
+void be_timeline(const double *list, size_t n, double from, double pps, double w, double vh, double head, double ah, int32_t muted) {
     @autoreleasepool {
         if (!be_clip() || w < 8 || vh < 8 || ah < 8 || pps <= 0) return;
         if (!wanted) wanted = [NSMutableOrderedSet orderedSet];
         pieces = [NSData dataWithBytes:list length:n * 8];
-        view.from = from; view.pps = pps; view.w = (int)w; view.vh = (int)vh; view.ah = (int)ah; view.muted = muted;
+        view.from = from; view.pps = pps; view.w = (int)w; view.vh = (int)vh; view.head = (int)MIN(MAX(head, 0), vh - 8); view.ah = (int)ah; view.muted = muted;
         draw_strip(); draw_wave();
         dirty = NO; drawn_at = CACurrentMediaTime();
     }
@@ -193,6 +213,7 @@ void be_thumb(int32_t slot, const uint8_t *path, size_t n) {
         dispatch_once(&once, ^{ q = dispatch_queue_create("bloodeditor.thumbs", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); });
         NSString *p = be_str(path, n);
         dispatch_async(q, ^{ @autoreleasepool {
+            if ([p hasSuffix:@".board"]) { CGImageRef im = be_board_still(p); if (im) put_slot(slot, im, THUMB_W, THUMB_H); return; }
             AVAssetImageGenerator *g = [AVAssetImageGenerator assetImageGeneratorWithAsset:[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:p] options:nil]];
             g.appliesPreferredTrackTransform = YES;
             g.maximumSize = CGSizeMake(720, 720);

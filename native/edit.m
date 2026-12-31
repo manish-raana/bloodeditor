@@ -274,6 +274,7 @@ static CVPixelBufferRef frame_buf;
 static _Atomic int edit_state; // 0 none, 1 building, 2 ready, 3 failed
 static _Atomic uint64_t edit_gen;
 static double preview_short = 1080;
+static double load_at; // where the edit being built will start; a seek meanwhile moves it
 BEEdit *be_current(void) { return current; }
 
 void be_quality(double max_short) { preview_short = max_short; }
@@ -301,7 +302,7 @@ static void load_edit(NSData *json, double at, int32_t preview, BOOL anew) {
             }
             return;
         }
-        edit_state = 1;
+        edit_state = 1; load_at = at;
         double max = preview_short;
         dispatch_async(be_work(), ^{ @autoreleasepool {
             if (gen != edit_gen) return;
@@ -323,7 +324,7 @@ static void load_edit(NSData *json, double at, int32_t preview, BOOL anew) {
                 [it addOutput:output];
                 if (!player) { player = [AVPlayer new]; player.actionAtItemEnd = AVPlayerActionAtItemEndPause; }
                 [player replaceCurrentItemWithPlayerItem:it];
-                [player seekToTime:CMTimeMakeWithSeconds(MIN(MAX(at, 0), MAX(0, e.duration - 0.05)), 48000) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+                [player seekToTime:CMTimeMakeWithSeconds(MIN(MAX(load_at, 0), MAX(0, e.duration - 0.05)), 48000) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
                 if (was != 0) player.rate = was;
                 edit_state = 2;
             });
@@ -366,7 +367,11 @@ static void seek_pump(void) {
     [player seekToTime:CMTimeMakeWithSeconds(t, 48000) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero
      completionHandler:^(BOOL ok) { dispatch_async(dispatch_get_main_queue(), ^{ seeking = NO; seek_pump(); }); }];
 }
-void be_seek(double t) { seek_want = MIN(MAX(t, 0), MAX(0, current.duration - 0.03)); seek_pump(); }
+void be_seek(double t) {
+    if (edit_state == 1) load_at = t;
+    if (!current) return;
+    seek_want = MIN(MAX(t, 0), MAX(0, current.duration - 0.03)); seek_pump();
+}
 
 // The newest frame as a CVPixelBufferRef, or 0 when nothing changed. Valid until the next call.
 uint64_t be_frame(void) {

@@ -4,6 +4,8 @@ namespace bloodeditor
 
 /// A question to the assistant that is being answered.
 linear struct Question { job: Job, codex: bool, seen: u64 }
+/// A picture Codex is drawing.
+linear struct Brush { job: Job, d: Drawing }
 
 pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.Host } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -21,6 +23,14 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
     let exporting: Option<str> = .None
     let recorder: Option<Job> = .None
     let mouth: Option<Job> = .None
+    let plotting: Option<Question> = .None
+    let queue: Vec<Drawing> = []
+    let brush1: Option<Brush> = .None
+    let brush2: Option<Brush> = .None
+    let brush3: Option<Brush> = .None
+    // The shots a storyboard's clip is being made from, and then being opened.
+    let making: Option<Vec<Shot>> = .None
+    let joining: Option<Vec<Shot>> = .None
     let looking = false
     let drops = false
     let cursor = ui.PointerCursor.Default
@@ -59,7 +69,14 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
             }
             r.invalidate(ui.app.MAIN)
         }
-        let busy = a.stage == .Ready && state == WORKING
+        for _ in 0..8u64 {
+            if r.window(ui.app.MAIN) is .None { break }
+            let .Some((path, px)) = next_card() else { break }
+            let image = ui.ImageId.none()
+            let _ = r.with_window(ui.app.MAIN) { mut w => image = w.upload_image(px, CARD_PX_W, CARD_PX_H) }
+            out.push(.Pictured { path, image })
+        }
+        let busy = a.stage == .Ready && (state == WORKING || making is .Some(_) || joining is .Some(_))
         if busy != a.loading { a.loading = busy; r.invalidate(ui.app.MAIN) }
         // Where the words are in the frame, so they can be picked up.
         if a.stage == .Ready && !a.playing && !busy {
@@ -74,7 +91,7 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
         for d in move todo {
             match move d {
                 .PickClip => {
-                    let opts = ui.desktop.OpenFileOptions { prompt: .Some("Open"), allowed_extensions: ["mp4", "mov", "m4v"] }
+                    let opts = ui.desktop.OpenFileOptions { prompt: .Some("Open"), allowed_extensions: ["mp4", "mov", "m4v", "board"] }
                     let picked = try { ui.desktop.open_files(opts)? } catch { _ => { out.push(.Trouble { why: "The Open window couldn't be shown. You can drop a video here instead." }); .None } }
                     if picked is .Some(files) { if files.len() > 0 { out.push(.Chosen { path: files[0].clone() }) } }
                 }
@@ -83,11 +100,35 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
                     let picked = try { ui.desktop.open_files(opts)? } catch { _ => { out.push(.Trouble { why: "The Open window couldn't be shown. You can drop a song here instead." }); .None } }
                     if picked is .Some(files) { if files.len() > 0 { out.push(.Song { path: files[0].clone() }) } }
                 }
+                .PickMedia => {
+                    let opts = ui.desktop.OpenFileOptions { prompt: .Some("Import"), allows_multiple: true, allowed_extensions: ["png", "jpg", "jpeg", "heic", "webp", "tif", "tiff", "mp3", "m4a", "wav", "aif", "aiff", "aac", "flac", "caf"] }
+                    let picked = try { ui.desktop.open_files(opts)? } catch { _ => { out.push(.Trouble { why: "The Open window couldn't be shown. You can drop a picture here instead." }); .None } }
+                    if picked is .Some(files) { out.push(.Added { files: [f.clone() for f in files] }) }
+                }
+                .AddPictures { files, first } => {
+                    for i in 0..files.len() {
+                        let to = a.session.art_path(art_name(first + i))
+                        let ok = Native.keep_picture(std.bytes.of_str(files[i]), std.bytes.of_str(to)) == 0
+                        out.push(.Painted { path: to, ok, why: if ok { "" } else { "“${stem(files[i])}” couldn't be added. It may not be a picture, or the disk is full." } })
+                    }
+                }
+                .Picture { path } => Native.card(std.bytes.of_str(path))
+                .DropPictures { images } => { let _ = r.with_window(ui.app.MAIN) { mut w => for i in images { w.release_image(i) } } }
                 .Import { path } => {
                     let real = try { std.sys.Fs.resolve(path)? } catch { _ => path.clone() }
                     let _ = Native.rate(0.0)
-                    Native.import_clip(std.bytes.of_str(real))
-                    opening = .Some(real)
+                    making = .None
+                    joining = .None
+                    if is_board(real) {
+                        if board_session(real) is .Some(s) {
+                            Native.close_clip()
+                            out.push(.Opened { session: move s, env: [], fps: 30.0 })
+                            out.push(.Have { files: drawn_beside(real) })
+                        } else { out.push(.Trouble { why: "I can't open that storyboard." }) }
+                    } else {
+                        Native.import_clip(std.bytes.of_str(real))
+                        opening = .Some(real)
+                    }
                 }
                 .Listen => { try { put_job(mut hearing, start_listening(a.session.path, a.settings.speech)?) } catch { std.sys.IoError { .. } => out.push(.Trouble { why: "The speech helper is missing, so there are no captions." }) } }
                 .FindFaces => { Native.find_faces(); looking = true }
@@ -97,7 +138,7 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
                     let list: Vec<f64> = []
                     for c in a.pieces { list.push(c.a); list.push(c.b); list.push(c.at) }
                     let tr = a.tracks()
-                    if a.timeline_h() > 0.0 && !list.is_empty() { Native.timeline(list, a.from(), a.pps(), a.lane_w().to_f64(), tr.video.h.to_f64(), tr.audio.h.to_f64(), if a.plan.muted { 1 } else { 0 }) }
+                    if a.timeline_h() > 0.0 && !list.is_empty() { Native.timeline(list, a.from(), a.pps(), a.lane_w().to_f64(), tr.video.h.to_f64(), a.strip_h().to_f64(), tr.audio.h.to_f64(), if a.plan.muted { 1 } else { 0 }) }
                 }
                 .Ask { text: _, marks, briefing } => {
                     try { put_question(mut asking, ask(marks, briefing, a.settings)?) } catch {
@@ -126,12 +167,36 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
                 .SaveSettings => { try { a.settings.save()? } catch { _ => out.push(.Trouble { why: "Your settings couldn't be saved. Is the disk full?" }) } }
                 .Thumb { slot, path } => Native.thumb(slot.to_i32(), std.bytes.of_str(path))
                 .Forget { path } => { try { hide_item(path)? } catch { _ => out.push(.Trouble { why: "The list couldn't be changed. Is the disk full?" }) } }
-                .CloseClip => { Native.close_clip(); looking = false }
+                .CloseClip => { Native.close_clip(); looking = false; making = .None; joining = .None }
+                .Plot { ask: text } => {
+                    try { put_question(mut plotting, plot_shots(text, a.settings)?) } catch {
+                        NoAnswer { why } => out.push(.NotPlotted { why })
+                        std.sys.IoError { .. } => out.push(.NotPlotted { why: "The assistant couldn't be started. Is ${if a.settings.model == "codex" { "Codex" } else { "Claude Code" }} installed and signed in?" })
+                    }
+                }
+                .StopPlot => drop_question(mut plotting)
+                .NewBoard { list, ask: text } => {
+                    try {
+                        let path = board_folder(list.title)?
+                        let s = new_board(path, list, text, a.now)
+                        save_board(s)?
+                        s.save()?
+                        Native.close_clip()
+                        out.push(.Opened { session: move s, env: [], fps: 30.0 })
+                    } catch { _ => out.push(.Trouble { why: "The storyboard couldn't be saved in your Movies folder. Is the disk full?" }) }
+                }
+                .Board { shots } => if opening is .None {
+                    Native.board(std.bytes.of_str(board_wire(a.session.path, shots, a.session.width, a.session.height)))
+                    joining = .None
+                    making = .Some(move shots)
+                }
+                .Paint { d } => queue.push(d)
+                .StopPainting => { queue = []; put_down(mut brush1); put_down(mut brush2); put_down(mut brush3) }
                 .Record => { try { put_job(mut recorder, start_recorder(.Some(recording_path()))?) } catch { std.sys.IoError { .. } => out.push(.Told { talk: false, t: Told { error: .Some("The recorder is missing from the app.") } }) } }
                 .Talk => { try { put_job(mut mouth, start_recorder(.None)?) } catch { std.sys.IoError { .. } => out.push(.Told { talk: true, t: Told { error: .Some("The recorder is missing from the app.") } }) } }
                 .HangUp { talk } => if talk { hang_up(mut mouth) } else { hang_up(mut recorder) }
                 .Drop { talk } => if talk { drop_job(mut mouth) } else { drop_job(mut recorder) }
-                .Save => { if !a.session.path.is_empty() { try { a.session.save()? } catch { _ => out.push(.Trouble { why: "Your versions couldn't be saved. Is the disk full?" }) } } }
+                .Save => { if !a.session.path.is_empty() { try { a.session.save()?; if !a.session.plan().shots.is_empty() { save_board(a.session)? } } catch { _ => out.push(.Trouble { why: "Your versions couldn't be saved. Is the disk full?" }) } } }
             }
         }
 
@@ -148,6 +213,23 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
                 opening = .None
             }
         }
+        // A storyboard's clip: made first, then opened like any other.
+        if joining is .Some(shots) {
+            let st = Native.import_state()
+            if st == DONE { out.push(.Built { shots: shots.clone() }); joining = .None } else if st == FAILED { out.push(.Trouble { why: media_error() }); joining = .None }
+        }
+        if making is .Some(shots) {
+            let st = Native.board_state()
+            if st == DONE { Native.import_clip(std.bytes.of_str(board_clip())); joining = .Some(shots.clone()); making = .None } else if st == FAILED { out.push(.Trouble { why: media_error() }); making = .None }
+        }
+        match poll_plot(mut plotting) {
+            .Waiting => {}
+            .Text { text } => { try { out.push(.Plotted { list: list_from(text)? }) } catch { NoAnswer { why } => out.push(.NotPlotted { why }) } }
+            .Failed { why } => out.push(.NotPlotted { why })
+        }
+        if tend(mut brush1, mut queue, a.painting) is .Some(m) { out.push(m) }
+        if tend(mut brush2, mut queue, a.painting) is .Some(m) { out.push(m) }
+        if tend(mut brush3, mut queue, a.painting) is .Some(m) { out.push(m) }
         if looking { if found_faces() is .Some(faces) { looking = false; out.push(.Faces { faces }) } }
         if poll_job(mut hearing) is .Some((said, _)) {
             try { out.push(.Heard { words: words_from(said)? }) } catch { NotHeard { why } => out.push(.Trouble { why }) }
@@ -168,7 +250,10 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
             if st == FAILED { out.push(.Trouble { why: media_error() }) }
             if st != WORKING { exporting = .None }
         }
-        if a.stage == .Ready && opening is .None && state == DONE {
+        // Until a storyboard's new clip is ready, the old one's times only count if nothing moved.
+        let gap = Native.edit_duration() - a.length
+        let steady = (making is .None && joining is .None && a.plan.shots == a.built) || (gap < 0.05 && gap > -0.05)
+        if a.stage == .Ready && opening is .None && state == DONE && steady {
             let t = Native.time()
             let playing = Native.playing() == 1
             if a.playing != playing || (playing && t != a.time) { out.push(.Clock { t, playing, length: Native.edit_duration() }) }
@@ -183,6 +268,10 @@ pub fn run_app(open: Option<str>) needs { Native, std.sys.Host, ui.WindowHost, u
         if a.taping == .Saving || a.taping is .On { since: _, said: _ } { job.hang_up(); let _ = (move job).finish() } else { (move job).stop() }
     }
     if move asking is .Some(q) { let Question { job, codex: _, seen: _ } = move q; (move job).stop() }
+    if move plotting is .Some(q) { let Question { job, codex: _, seen: _ } = move q; (move job).stop() }
+    if move brush1 is .Some(b) { let Brush { job, d: _ } = move b; (move job).stop() }
+    if move brush2 is .Some(b) { let Brush { job, d: _ } = move b; (move job).stop() }
+    if move brush3 is .Some(b) { let Brush { job, d: _ } = move b; (move job).stop() }
     Native.close_clip()
 }
 
@@ -191,7 +280,7 @@ priv fn unix_now() -> u64 needs { std.sys.Clock } { (std.num.max(std.sys.Clock.w
 priv fn cursor_for(a: App) -> ui.PointerCursor {
     match a.grab {
         .Panel { w: _ } => return .ResizeEW, .Height { h: _ } => return .ResizeNS
-        .Edge { c: _, left: _, lo: _, hi: _, x: _ } => return .ResizeEW
+        .Edge { c: _, left: _, lo: _, hi: _, x: _ } | .Stretch { id: _, secs: _, pps: _, fit: _, x: _ } => return .ResizeEW
         .Fx { title: _, key: _, part, a: _, b: _, x: _ } => return if part > 0 { .ResizeEW } else { .Default }
         _ => {}
     }
@@ -289,6 +378,80 @@ priv fn poll_question(mut slot: Option<Question>) -> Asked needs { std.sys.Proce
             if started { .Started } else { .Waiting }
         }
     }
+}
+
+priv fn drop_question(mut slot: Option<Question>) needs { std.sys.Process } {
+    match std.mem.take(mut slot) { .Some(q) => { let Question { job, codex: _, seen: _ } = move q; (move job).stop() }, .None => {} }
+}
+
+// MARK: Storyboards
+
+priv fn plot_dir() -> str needs { std.sys.Env } { "${data_dir()}/plot" }
+
+/// Asks for a shot list.
+priv fn plot_shots(ask: str, set: Settings) -> Question needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoAnswer, std.sys.IoError } {
+    let codex = set.model == "codex"
+    let .Some(program) = find_tool(if codex { "codex" } else { "claude" }) else { fail NoAnswer { why: if codex { "Codex isn't installed any more. Choose another model." } else { "Claude Code writes the shot list. Install it from claude.com/claude-code, sign in, then try again." } } }
+    let brief = "The video to plan:\n\n$ask"
+    if codex {
+        // Its own folder, so an edit asked for meanwhile doesn't get this answer.
+        let dir = plot_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("$dir/answer.schema.json", std.bytes.of_str(LIST_SCHEMA))?
+        std.sys.Fs.write_atomic("$dir/answer.json", std.bytes.of_str(""))?
+        return Question { job: start_job(codex_command(program, tool_path(), dir, set, 0), "${LIST_RULES}\n\n$brief")?, codex, seen: 0 }
+    }
+    Question { job: start_job(claude_for(program, tool_path(), set, LIST_RULES, LIST_SCHEMA), message_line(brief, []))?, codex, seen: 0 }
+}
+
+priv enum Wrote { Waiting, Text { text: str }, Failed { why: str } }
+priv fn poll_plot(mut slot: Option<Question>) -> Wrote needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    match std.mem.take(mut slot) {
+        .None => .Waiting
+        .Some(q) => {
+            let Question { job, codex, seen } = move q
+            if !job.poll(0) { put_question(mut slot, Question { job: move job, codex, seen }); return .Waiting }
+            let (said, err) = (move job).finish()
+            try {
+                if codex { .Text { text: text_in(try { std.sys.Fs.read_text("${plot_dir()}/answer.json")? } catch { _ => "" }, err)? } } else { .Text { text: text_from_claude(said, err)? } }
+            } catch { NoAnswer { why } => .Failed { why } }
+        }
+    }
+}
+
+priv fn put_brush(mut slot: Option<Brush>, move b: Brush) needs { std.sys.Process } {
+    match std.mem.replace(mut slot, .Some(move b)) { .Some(old) => { let Brush { job, d: _ } = move old; (move job).stop() }, .None => {} }
+}
+priv fn put_down(mut slot: Option<Brush>) needs { std.sys.Process } {
+    match std.mem.take(mut slot) { .Some(b) => { let Brush { job, d: _ } = move b; (move job).stop() }, .None => {} }
+}
+
+/// Sees whether the picture in `slot` is done, or takes the next one from `queue` whose references
+/// aren't still to be drawn. `painting` has every picture that isn't done.
+priv fn tend(mut slot: Option<Brush>, mut queue: Vec<Drawing>, painting: [str]) -> Option<Msg> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if std.mem.take(mut slot) is .Some(b) {
+        let Brush { job, d } = move b
+        if !job.poll(0) { put_brush(mut slot, Brush { job: move job, d: move d }); return .None }
+        let (out, err) = (move job).finish()
+        let (id, last) = drawing_said(out)
+        if take_picture(id, d.path) { return .Some(.Painted { path: d.path.clone(), ok: true, why: "" }) }
+        return .Some(.Painted { path: d.path.clone(), ok: false, why: not_drawn(last, err) })
+    }
+    for i in 0..queue.len() {
+        if queue[i].refs.any({ r => painting.any({ p => p == r }) }) { continue }
+        let d = queue[i].clone()
+        queue = [queue[k].clone() for k in 0..queue.len() if k != i]
+        // Without its reference it would look like another video. Why that failed has been said already.
+        for r in d.refs { let there = try { std.sys.Fs.exists(r)? } catch { _ => false }; if !there { return .Some(.Painted { path: d.path.clone(), ok: false, why: "" }) } }
+        let .Some(program) = find_tool("codex") else { return .Some(.Painted { path: d.path.clone(), ok: false, why: "Codex draws the pictures. Install it from openai.com/codex, sign in with ChatGPT, then try again." }) }
+        let dir = "${data_dir()}/drawing"
+        try {
+            std.sys.Fs.make_dir_all(dir)?
+            put_brush(mut slot, Brush { job: start_job(draw_command(program, tool_path(), dir, d.refs), d.prompt)?, d: d.clone() })
+        } catch { std.sys.IoError { .. } => return .Some(.Painted { path: d.path.clone(), ok: false, why: "Codex couldn't be started. Is it installed and signed in?" }) }
+        return .None
+    }
+    .None
 }
 
 /// Saves a picture of each mark and starts the assistant with them.

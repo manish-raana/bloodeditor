@@ -41,7 +41,7 @@ fn export_sheet(a: App, mut v: ui.View<Msg>) {
     let o = a.settings.output
     v.stack("sheet-area", ui.Box { style: st, ..ui.Box.fixed(a.win_w, a.win_h) }) { mut v =>
         v.col("mid", ui.Box { align: .Center, justify: .Center, gap: 0.0, ..ui.Box.fixed(a.win_w, a.win_h) }) { mut v =>
-            v.col("sheet", ui.Box { w: .Fixed { pt: SHEET_W }, h: .Hug, gap: 0.0, style: v.style(ui.Style { overlay: true, bg: .Some(rgb(SIDE)), border_w: 1.0, border: .Some(rgb(0x3C3C42u32)), radius: 12.0, shadow_blur: 50.0, shadow_dy: 18.0, shadow_alpha: 0.55, ..ui.Style.plain() }), pad: ui.Insets.all(20.0) }) { mut v =>
+            v.col("sheet", ui.Box { w: .Fixed { pt: SHEET_W }, h: .Hug, gap: 0.0, style: v.style(ui.Style { overlay: true, bg: .Some(rgb(SIDE)), border_w: 1.0, border: .Some(rgb(EDGE)), radius: 12.0, shadow_blur: 50.0, shadow_dy: 18.0, shadow_alpha: 0.55, ..ui.Style.plain() }), pad: ui.Insets.all(20.0) }) { mut v =>
                 v.key(.Escape, ui.Mods {}, .Escape)
                 if a.saving is .No { v.key(.Enter, ui.Mods {}, .Export) }
                 v.row("head", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>

@@ -84,16 +84,42 @@ priv fn assistant(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
         rows[rows.len() - 1].push((label.clone(), ask.clone()))
         x += cw
     }
+    let draw_h: f32 = if a.painting.is_empty() && a.undrawn() == 0 { 0.0 } else { 54.0 }
     let ideas_h = if rows.is_empty() { 0.0 } else { rows.len().to_f32() * 31.0 + 4.0 }
     v.col("assistant", ui.Box { gap: 0.0, pad: ui.Insets { left: 1.0, top: PANEL_TABS_H }, ..ui.Box.fixed(w + 1.0, h) }) { mut v =>
-        v.col("log-area", ui.Box { gap: 0.0, pad: ui.Insets { bottom: 8.0 }, ..ui.Box.fixed(w, std.num.max(h - PANEL_TABS_H - compose_h - 12.0 - ideas_h, 40.0)) }) { mut v =>
+        v.col("log-area", ui.Box { gap: 0.0, pad: ui.Insets { bottom: 8.0 }, ..ui.Box.fixed(w, std.num.max(h - PANEL_TABS_H - compose_h - 12.0 - ideas_h - draw_h, 40.0)) }) { mut v =>
             v.scroll("log", ui.Box { gap: 14.0, pad: ui.Insets { left: 16.0, right: 14.0, top: 16.0, bottom: 14.0 }, ..ui.Box.fill() }) { mut v => log(a, w - 30.0, mut v) }
         }
+        if draw_h > 0.0 { drawing(a, w, mut v) }
         for k in 0..rows.len() {
             v.row_at("ideas", k, ui.Box { h: .Fixed { pt: 31.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0 } }) { mut v => for j in 0..rows[k].len() { let (label, ask) = rows[k][j]; chip(mut v, "i$j", label, true, .Ask { text: ask.clone() }) } }
         }
         if ideas_h > 0.0 { drop_by(mut v, "g", 4.0) }
         v.col("composer", ui.Box { gap: 0.0, pad: ui.Insets { left: 12.0, right: 12.0 }, ..ui.Box.fixed(w, compose_h + 12.0) }) { mut v => composer(a, lines, room, words_h, compose_h, mut v) }
+    }
+}
+
+/// The storyboard's pictures: how many are missing, or how far along they are.
+priv fn drawing(a: App, w: f32, mut v: ui.View<Msg>) {
+    let n = a.undrawn()
+    v.col("drawing", ui.Box { gap: 3.0, pad: ui.Insets { left: 12.0, right: 12.0 }, ..ui.Box.fixed(w, 54.0) }) { mut v =>
+        if !a.painting.is_empty() {
+            v.row("row", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+                waiting(mut v, "state", "Drawing picture ${std.num.min(a.painted - std.num.min(a.painting.len(), a.painted) + 1, a.painted)} of ${a.painted}")
+                push(mut v, "push")
+                button_h(mut v, "stop", "Stop", .Quiet, true, 26.0, .StopPainting)
+            }
+            small(mut v, "note", "You can keep editing meanwhile", 11.5, FAINT)
+            return
+        }
+        // Three are drawn at once, after the one they all go by.
+        let rounds = (n + 2) / 3 + (if a.is_drawn(a.plan.scene.sheet) { 0 } else { 1 })
+        let mins = (rounds * 50 + 30) / 60
+        v.row("row", ui.Box { h: .Fixed { pt: 28.0 }, gap: 10.0, align: .Center }) { mut v =>
+            button_h(mut v, "go", if n == 1 { "Draw 1 picture" } else { "Draw $n pictures" }, .Main, a.can_edit() && a.codex, 28.0, .Paint)
+            if a.codex { small(mut v, "time", if mins <= 1 { "About a minute" } else { "About $mins minutes" }, 12.0, DIM) }
+        }
+        small(mut v, "note", if a.codex { "Drawn by Codex, from your ChatGPT plan's allowance" } else { "Needs Codex, signed in with ChatGPT" }, 11.5, FAINT)
     }
 }
 
@@ -105,9 +131,16 @@ fn ideas(a: App) -> Vec<(str, str)> {
         .Clips { spans: _ } | .Words { from: _, to: _ } => return [("Remove this", "remove this"), ("Zoom into this part", "zoom into this part")]
         .Cut { a: _, b: _ } => return [("Restore this", "restore this")]
         .Song => return [("Make the music quieter", "make the music quieter"), ("Remove the music", "remove the music")]
+        .Shot { id: _ } => return [("Make it a close-up", "make this shot a close-up"), ("Make it shorter", "make this shot shorter"), ("Add a shot after this", "add a shot after this one that carries the story on")]
         _ => {}
     }
     let out: Vec<(str, str)> = []
+    if !a.plan.shots.is_empty() {
+        out.push(("Tighten the pacing", "Tighten the pacing: shorten the shots that hold too long"))
+        out.push(("Vary the framing", "Vary the framing: change the shots that look too much alike"))
+        if !a.plan.style.show && !a.session.heard().is_empty() { out.push(("Add captions", "add captions")) }
+        return out
+    }
     let Loose { fillers, repeats, pauses, spoken } = a.loose
     if spoken > 0 { out.push(("Follow spoken commands", "follow my spoken commands")) }
     if pauses > 0 && a.plan.max_pause <= 0.0 { out.push(("Remove pauses", "remove pauses")) }
@@ -152,7 +185,7 @@ priv fn note(a: App, i: u64, w: f32, mut v: ui.View<Msg>) {
     }
     v.col_at("reply", i, ui.Box { gap: 6.0 }) { mut v =>
         if n.card is .Some(c) { card(a, n, c, w, mut v) }
-        if !n.text.is_empty() { v.text_box("text", n.text, .Fill, .Hug, ink(mut v, 13.0, if n.card is .Some(_) { DIM } else { 0xD6D6DCu32 })) }
+        if !n.text.is_empty() { v.text_box("text", n.text, .Fill, .Hug, ink(mut v, 13.0, if n.card is .Some(_) { DIM } else { SOFT })) }
     }
 }
 
@@ -190,7 +223,7 @@ priv fn card(a: App, n: Note, c: Card, w: f32, mut v: ui.View<Msg>) {
 }
 
 priv fn composer(a: App, lines: [(u64, u64)], room: f32, words_h: f32, h: f32, mut v: ui.View<Msg>) {
-    let shape = v.style(ui.Style { bg: .Some(rgb(BACK)), border_w: 1.0, border: .Some(rgb(0x3A3A40u32)), radius: 9.0, ..ui.Style.plain() })
+    let shape = v.style(ui.Style { bg: .Some(rgb(BACK)), border_w: 1.0, border: .Some(rgb(EDGE)), radius: 9.0, ..ui.Style.plain() })
     v.col("box", ui.Box { style: shape, gap: 0.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 3.0, bottom: 3.0 }, w: .Fill, h: .Fixed { pt: h } }) { mut v =>
         if !a.pick_text().is_empty() { about(mut v, "about", 0, "scope", PICKED, "Editing: ${a.pick_text()}", .Escape) }
         for i in 0..a.marks.len() { let m = a.marks[i]; about(mut v, "mark", i, if m.w > 0.0 { "rectangle.dashed" } else { "scope" }, GOLD, "${if m.w > 0.0 { "Area" } else { "Spot" }} at ${clock(m.out)}", .Unmark { i }) }
@@ -218,7 +251,7 @@ fn mic(a: App, on: bool, mut v: ui.View<Msg>) {
 priv fn about(mut v: ui.View<Msg>, key: str, i: u64, icon: str, color: u32, text: str, move off: Msg) {
     v.row_at(key, i, ui.Box { h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: 7.0, right: 2.0 } }) { mut v =>
         symbol(mut v, "icon", icon, 11.0, color)
-        small(mut v, "text", text, 12.0, 0xD6D6DCu32)
+        small(mut v, "text", text, 12.0, SOFT)
         push(mut v, "push")
         tool_of(mut v, "off", "xmark", "Let go of this", 22.0, 9.0, false, true, off)
     }

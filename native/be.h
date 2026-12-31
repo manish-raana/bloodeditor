@@ -94,6 +94,7 @@ double be_count_at(BEPiece *p, double share);   // seconds from the start until 
 
 dispatch_queue_t be_work(void);
 NSString *be_str(const uint8_t *p, size_t n);
+CGImageRef be_board_still(NSString *board) CF_RETURNS_RETAINED; // a storyboard's first picture
 size_t be_copy(NSString *s, uint8_t *out, size_t cap);
 void be_set_error(NSString *s);
 double be_num(id v, double fallback);

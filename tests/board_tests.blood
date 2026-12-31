@@ -1,0 +1,375 @@
+namespace bloodeditor
+
+priv fn river() -> ShotList {
+    ShotList { title: "The Stepping Stones", style: "Soft watercolour", cast: "Tom, a father in a green coat. Ben, a boy in a red coat.", shots: [
+        ListShot { name: "The river", see: "Wide: Tom and Ben stand at a river", say: "Every crossing starts with looking.", seconds: 4.0 }
+        ListShot { name: "First step", see: "Close-up of Ben's boot on a stone", say: "One stone.", seconds: 3.0, glide: "left" }
+        ListShot { name: "Across", see: "Wide: both on the far bank", say: "", seconds: 5.0, glide: "sideways" }
+    ] }
+}
+priv fn opened() -> App {
+    let a = App { codex: true }
+    step(mut a, .Sized { w: 1280.0, h: 840.0 })
+    step(mut a, .Opened { session: new_board("/m/River/River.board", river(), "a river", 1), env: [], fps: 30.0 })
+    step(mut a, .Built { shots: a.plan.shots.clone() })
+    a.todo = []
+    a
+}
+/// One where every picture has been drawn.
+priv fn drawn() -> App {
+    let a = opened()
+    step(mut a, .Have { files: ["/m/River/picture $n.png" for n in 1..=4u64] })
+    a
+}
+priv fn press(mut a: App, i: u64) { let c = a.pieces[i]; step(mut a, .Lane { phase: .Down { clicks: 1u32 }, x: a.x_of(c.at + 0.6), y: a.tracks().video.y + 20.0, add: false }); step(mut a, .Lane { phase: .Up, x: a.x_of(c.at + 0.6), y: a.tracks().video.y + 20.0, add: false }) }
+priv fn order_of(p: Plan) -> str { joined([s.name.replace(" ", "_") for s in p.shots]) }
+priv fn src_of(p: Plan) -> Source { Source { words: board_words(p.shots), dur: board_time(p.shots) } }
+priv fn does(p: Plan, ops: [Op]) -> Plan { let (q, bad) = applied(p, ops, src_of(p)); assert bad.is_empty(); q }
+priv fn title_of(p: Plan, q: Plan) -> str { match changed(p, q, src_of(p)) { .Some(c) => c.title.clone(), .None => "" } }
+priv fn close_to(a: f64, b: f64) -> bool { a - b < 0.002 && b - a < 0.002 }
+priv fn paints(a: App) -> Vec<Drawing> { let out: Vec<Drawing> = []; for d in a.todo { if d is .Paint { d: x } { out.push(x.clone()) } }; out }
+
+test "a shot list becomes a plan that plays for as long as its shots" {
+    let p = plan_of(river())
+    assert p.shots.len() == 3 && close_to(board_time(p.shots), 12.0)
+    assert p.shots[2].glide == "in" && p.shots[1].glide == "left"
+    let ws = board_words(p.shots)
+    assert ws.len() == 7 && ws[5].s >= 4.0 && ws[6].e <= 7.0 && ws[4].e <= 4.0
+    // Every picture has its own name, and the reference comes first.
+    assert p.scene.sheet == "picture 1.png" && p.shots[0].art == "picture 2.png" && p.shots[2].art == "picture 4.png"
+}
+
+test "a line too long for its shot gets the time it needs, up to the limit" {
+    let l = ShotList { shots: [ListShot { see: "x", say: "This is a much longer line than two seconds could ever hold, said at an easy pace.", seconds: 2.0 }] }
+    let p = plan_of(l)
+    assert p.shots[0].secs > 4.0 && p.shots[0].secs >= talk_time(p.shots[0].say) - 0.06
+    p.time_shot(1, 0.2)
+    assert p.shots[0].secs == SHORTEST_SHOT
+    let ws = board_words(p.shots)
+    assert ws[ws.len() - 1].e <= 1.0
+}
+
+test "an answer without shots is refused, and an unknown title still gets a name" {
+    let bad = try { let _ = list_from("{\"title\":\"x\",\"shots\":[]}")?; false } catch { NoAnswer { .. } => true }
+    let worse = try { let _ = list_from("not json")?; false } catch { NoAnswer { .. } => true }
+    assert bad && worse
+    assert board_name("../../etc") == "..-..-etc" || !board_name("../../etc").starts_with(".")
+    assert board_name("") == "Storyboard" && board_name("A: B/C") == "A- B-C"
+}
+
+test "changing one shot asks for one new picture, based on the old one" {
+    let p = plan_of(river())
+    let q = does(p, [Op { op: "shot", shot: .Some(2), text: .Some("Close-up of Ben's face") }])
+    assert q.shots[1].see == "Close-up of Ben's face" && q.shots[1].art == "picture 5.png" && q.shots[1].was == "picture 3.png"
+    assert q.shots[0] == p.shots[0] && q.shots[2] == p.shots[2]
+    // Names never repeat, even when an undone version has used one.
+    let (r, _) = applied(p, [Op { op: "shot_redraw", shot: .Some(1) }], Source { art: 9, ..src_of(p) })
+    assert r.shots[0].art == "picture 10.png" && r.shots[0].was.is_empty()
+}
+
+test "several changes at once all mean the numbers as they were" {
+    let p = plan_of(river())
+    let q = does(p, [Op { op: "shot_remove", shot: .Some(1) }, Op { op: "shot_time", shot: .Some(3), seconds: .Some(2.0) }, Op { op: "shot_add", shot: .Some(2), text: .Some("The boat"), name: .Some("Boat") }])
+    assert order_of(q) == "First_step Boat Across" && q.shots[2].secs == 2.0
+    let first = does(p, [Op { op: "shot_add", shot: .Some(0), text: .Some("Dawn"), name: .Some("Dawn") }])
+    assert order_of(first) == "Dawn The_river First_step Across"
+    let moved = does(p, [Op { op: "shot_move", shot: .Some(3), to: .Some(1) }])
+    assert order_of(moved) == "Across The_river First_step"
+}
+
+test "what isn't there is refused and changes nothing" {
+    let p = plan_of(river())
+    for o in [Op { op: "shot_time", shot: .Some(9), seconds: .Some(2.0) }, Op { op: "shot_time", shot: .Some(1) }, Op { op: "shot", shot: .Some(1) }, Op { op: "shot_remove" }, Op { op: "cut", start: .Some(1.0), end: .Some(2.0) }, Op { op: "silence", level: .Some("tight") }] {
+        let (q, bad) = applied(p, [o.clone()], src_of(p))
+        assert q == p && bad.len() == 1
+    }
+    let (_, bad) = applied(Plan {}, [Op { op: "shot_redraw", shot: .Some(1) }], Source { words: talk(), dur: 6.0 })
+    assert bad.len() == 1
+}
+
+test "titles, zooms, markers and corrections stay with their shot" {
+    let p = plan_of(river())
+    p.titles = [Title { a: 4.5, b: 6.0, text: "Ben", style: title_style() }]
+    p.zooms = [Zoom { a: 7.0, b: 12.0, scale: 1.2, x: 0.5, y: 0.5 }]
+    p.markers = [1.0, 8.0]
+    p.fixes = [Fix { word: 5, text: "Two" }]
+    let q = does(p, [Op { op: "shot_move", shot: .Some(2), to: .Some(1) }])
+    assert close_to(q.titles[0].a, 0.5) && close_to(q.titles[0].b, 2.0) && q.fixes[0].word == 0
+    assert close_to(q.markers[0], 4.0) && close_to(q.markers[1], 8.0) && close_to(q.zooms[0].a, 7.0)
+    // A zoom over a whole shot follows its new length.
+    let r = does(p, [Op { op: "shot_time", shot: .Some(3), seconds: .Some(2.0) }])
+    assert close_to(r.zooms[0].b, 9.0)
+    let s = does(p, [Op { op: "shot_remove", shot: .Some(2) }])
+    assert s.titles.is_empty() && s.fixes.is_empty() && s.markers.len() == 2 && close_to(s.markers[1], 5.0)
+}
+
+test "moving shots about never leaves anything outside the video" (seed: u64, mut random: std.Tape) {
+    let p = plan_of(river())
+    p.titles = [Title { a: 0.5, b: 3.0, text: "a", style: title_style() }, Title { a: 6.0, b: 8.0, text: "b", style: title_style() }]
+    p.zooms = [Zoom { a: 1.0, b: 11.0, scale: 1.1, x: 0.5, y: 0.5 }]
+    p.markers = [0.0, 6.9, 11.9]
+    for _ in 0..12u64 {
+        let k = random.pick(3) + 1
+        let o = match random.pick(5) {
+            0 => Op { op: "shot_move", shot: .Some(k), to: .Some(random.pick(4) + 1) }
+            1 => Op { op: "shot_time", shot: .Some(k), seconds: .Some(random.pick(9).to_f64() + 1.0) }
+            2 => Op { op: "shot_line", shot: .Some(k), text: .Some("a few other words here") }
+            3 => Op { op: "shot_add", shot: .Some(k), text: .Some("more") }
+            _ => Op { op: "shot_remove", shot: .Some(k) }
+        }
+        let (q, _) = applied(p, [o], src_of(p))
+        let t = board_time(q.shots) + 0.001
+        assert q.titles.all({ x => x.a >= 0.0 && x.b <= t && x.b > x.a }) && q.zooms.all({ x => x.a >= 0.0 && x.b <= t && x.b > x.a }) && q.markers.all({ m => m >= 0.0 && m <= t })
+        let n = board_words(q.shots).len()
+        assert q.fixes.all({ f => f.word < n })
+        let ids = [s.id for s in q.shots]
+        for i in 0..ids.len() { for j in i + 1..ids.len() { assert ids[i] != ids[j] } }
+        p = q
+    }
+}
+
+test "opening a storyboard makes its clip before it is loaded" {
+    let a = App {}
+    step(mut a, .Sized { w: 1280.0, h: 840.0 })
+    step(mut a, .Opened { session: new_board("/m/River/River.board", river(), "a river", 1), env: [], fps: 30.0 })
+    assert a.todo.any({ d => d is .Board { shots: _ } }) && !a.todo.any({ d => d is .Load { at: _ } }) && !a.listening
+    assert a.pieces.len() == 3 && close_to(a.length, 12.0) && !a.lines.is_empty() && a.can_edit()
+    a.todo = []
+    step(mut a, .Built { shots: a.plan.shots.clone() })
+    assert a.todo.any({ d => d is .Load { at: _ } })
+    // A clip made from shots that have changed since isn't shown.
+    a.todo = []
+    let old = a.plan.shots.clone()
+    step(mut a, .Reorder { on: true })
+    press(mut a, 0)
+    step(mut a, .Reorder { on: true })
+    a.todo = []
+    step(mut a, .Built { shots: old })
+    assert !a.todo.any({ d => d is .Load { at: _ } })
+}
+
+test "dragging a shot moves it, and dragging its edge changes only its length" {
+    let a = opened()
+    let y = a.tracks().video.y + 20.0
+    step(mut a, .Lane { phase: .Down { clicks: 1u32 }, x: a.x_of(1.0), y, add: false })
+    assert a.shot_now() == .Some(0)
+    step(mut a, .Lane { phase: .Move, x: a.x_of(11.0), y, add: false })
+    assert order_of(a.plan) == "First_step Across The_river" && a.session.versions.len() == 1
+    assert !a.todo.any({ d => d is .Board { shots: _ } })
+    step(mut a, .Lane { phase: .Up, x: a.x_of(11.0), y, add: false })
+    assert order_of(a.session.plan()) == "First_step Across The_river" && a.session.versions.len() == 2 && a.shot_now() == .Some(2)
+    assert a.todo.any({ d => d is .Board { shots: _ } })
+    let per = a.pps()
+    let x = a.x_of(3.0)
+    step(mut a, .Lane { phase: .Down { clicks: 1u32 }, x: x - 2.0, y, add: false })
+    step(mut a, .Lane { phase: .Move, x: x - 2.0 + (2.0 * per).to_f32(), y, add: false })
+    step(mut a, .Lane { phase: .Up, x: x - 2.0 + (2.0 * per).to_f32(), y, add: false })
+    assert a.session.plan().shots[0].secs == 5.0 && close_to(a.length, 14.0) && a.is_fit()
+    step(mut a, .Undo)
+    step(mut a, .Undo)
+    assert order_of(a.plan) == "The_river First_step Across" && close_to(a.length, 12.0) && a.session.words is .Some(ws) && ws.len() == 7
+}
+
+test "nothing is drawn until it is asked for, and then the reference goes first" {
+    let a = opened()
+    press(mut a, 1)
+    step(mut a, .Redraw)
+    assert paints(a).is_empty() && a.undrawn() == 3
+    step(mut a, .Paint)
+    let list = paints(a)
+    assert list.len() == 4 && list[0].path.ends_with("picture 1.png") && list[0].refs.is_empty() && list[1].refs == [list[0].path.clone()]
+    assert a.undrawn() == 0 && a.painting.len() == 4
+    a.todo = []
+    step(mut a, .Paint)
+    assert paints(a).is_empty()
+    let had = a.session.versions.len()
+    for d in list { step(mut a, .Painted { path: d.path.clone(), ok: true, why: "" }) }
+    assert a.painting.is_empty() && a.undrawn() == 0 && a.session.versions.len() == had && a.todo.any({ d => d is .Board { shots: _ } })
+}
+
+test "once drawn, a changed shot is drawn again by itself, and undo needs no drawing" {
+    let a = drawn()
+    let (p, _) = applied(a.session.plan(), [Op { op: "shot", shot: .Some(1), text: .Some("Close-up of Tom") }], a.source(""))
+    let _ = a.commit(p)
+    let list = paints(a)
+    assert list.len() == 1 && list[0].path == "/m/River/picture 5.png" && list[0].refs == ["/m/River/picture 1.png", "/m/River/picture 2.png"] && list[0].prompt.contains("Close-up of Tom")
+    a.todo = []
+    step(mut a, .Undo)
+    assert paints(a).is_empty() && a.undrawn() == 0
+}
+
+test "a picture that can't be drawn says why and can be asked for again" {
+    let a = opened()
+    step(mut a, .Paint)
+    for d in paints(a) { step(mut a, .Painted { path: d.path.clone(), ok: false, why: if d.refs.is_empty() { "Codex couldn't draw a picture: limit reached" } else { "" } }) }
+    assert a.trouble is .Some(why) && why.contains("limit") && a.undrawn() == 3 && a.painting.is_empty()
+    a.todo = []
+    step(mut a, .Paint)
+    assert paints(a).len() == 4
+    step(mut a, .StopPainting)
+    assert a.painting.is_empty() && a.undrawn() == 3 && a.todo.any({ d => d is .StopPainting })
+}
+
+test "a picture for another storyboard isn't taken for this one" {
+    let a = opened()
+    step(mut a, .Painted { path: "/m/Other/picture 2.png", ok: true, why: "" })
+    assert a.have.is_empty() && !a.todo.any({ d => d is .Board { shots: _ } })
+}
+
+test "the arrows move the selected shot one place" {
+    let a = opened()
+    press(mut a, 1)
+    step(mut a, .Reorder { on: false })
+    assert order_of(a.plan) == "First_step The_river Across" && a.shot_now() == .Some(0)
+    step(mut a, .Reorder { on: false })
+    assert a.session.versions.len() == 2
+    step(mut a, .Reorder { on: true })
+    step(mut a, .Reorder { on: true })
+    step(mut a, .Reorder { on: true })
+    assert order_of(a.plan) == "The_river Across First_step" && a.shot_now() == .Some(2)
+}
+
+test "removing the selected shot, and never the last one" {
+    let a = opened()
+    press(mut a, 0)
+    step(mut a, .Delete)
+    assert order_of(a.plan) == "First_step Across" && a.pick == .None
+    press(mut a, 0)
+    step(mut a, .Delete)
+    press(mut a, 0)
+    step(mut a, .Delete)
+    assert a.plan.shots.len() == 1 && a.trouble is .Some(_)
+    step(mut a, .Split)
+    assert a.plan.shots.len() == 1 && a.plan.splits.is_empty()
+}
+
+test "what a shot says can be typed, and is kept when another one is picked" {
+    let a = opened()
+    a.settings.space.tab = "properties"
+    a.settings.space.panel = true
+    press(mut a, 1)
+    assert a.line.value == "One stone."
+    a.line.set("One stone at a time.")
+    assert a.line_changed()
+    press(mut a, 2)
+    assert a.session.plan().shots[1].say == "One stone at a time." && a.shot_now() == .Some(2) && a.line.value.is_empty()
+}
+
+test "cutting words out of the transcript takes them out of the line" {
+    let a = opened()
+    a.pick = .Words { from: 5, to: 5 }
+    step(mut a, .Delete)
+    assert a.plan.shots[1].say == "stone." && a.plan.removed.is_empty() && close_to(a.length, 12.0)
+}
+
+test "the card names the shot that changed" {
+    let p = plan_of(river())
+    assert title_of(p, does(p, [Op { op: "shot", shot: .Some(2), text: .Some("Close") }])) == "Shot 2 changed"
+    assert title_of(p, does(p, [Op { op: "shot_move", shot: .Some(3), to: .Some(1) }])) == "Shot 3 moved to 1"
+    assert title_of(p, does(p, [Op { op: "shot_remove", shot: .Some(1) }])) == "Shot 1 removed"
+    assert title_of(p, does(p, [Op { op: "shots_style", text: .Some("Ink") }])) == "New style for every shot"
+    let q = does(p, [Op { op: "shot_time", shot: .Some(1), seconds: .Some(6.0) }])
+    let .Some(card) = changed(p, q, src_of(p)) else { assert false; return }
+    assert card.rows.any({ r => r.name == "Shot 1 length" && r.from == "4.0s" }) || card.rows.any({ r => r.name == "Shot 1 length" })
+    assert card.rows.any({ r => r.name == "Duration" })
+}
+
+test "the assistant is told about the shots, and only for a storyboard" {
+    let a = opened()
+    press(mut a, 1)
+    let b = briefing(a.session, a.source("make this a close-up"), [], "make this a close-up")
+    assert b.contains("Selected: shot 2") && b.contains("Close-up of Ben's boot") && b.contains("Tom, a father") && !b.contains("\"art\"")
+    let s = Session.new("/a/clip.mp4", 6.0, 1080.0, 1920.0)
+    assert !briefing(s, Source { words: talk(), dur: 6.0 }, [], "x").contains("storyboard")
+    for op in ["shot", "shot_redraw", "shot_line", "shot_time", "shot_move", "shot_add", "shot_remove", "shot_glide", "shots_style"] { assert SCHEMA.contains("\"$op\"") && STRICT.contains("\"$op\"") }
+}
+
+test "what Codex prints gives the run and its last words, and never a path" {
+    let out = "{\"type\":\"thread.started\",\"thread_id\":\"01a2-ff\"}\nnoise\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"done\"}}\n"
+    assert drawing_said(out) == ("01a2-ff", "done")
+    assert drawing_said("{\"thread_id\":\"../../x\"}").0 == ""
+    assert drawing_said("{\"type\":\"turn.failed\",\"error\":{\"message\":\"usage limit\"}}").1 == "usage limit"
+    assert not_drawn("usage limit", "").contains("usage limit") && not_drawn("done", "").contains("without making")
+}
+
+test "the home screen asks for a shot list and opens what comes back" {
+    let a = App {}
+    step(mut a, .Storyboard { on: true })
+    step(mut a, .Begin)
+    assert a.trouble is .Some(_) && a.plotting is .None
+    a.draft.set("A father teaches his son to cross a river")
+    step(mut a, .Begin)
+    assert a.plotting is .Some(_) && a.todo.any({ d => d is .Plot { ask: _ } })
+    let n = a.todo.len()
+    step(mut a, .Begin)
+    assert a.todo.len() == n
+    step(mut a, .NotPlotted { why: "No answer" })
+    assert a.plotting is .None && a.draft.value.starts_with("A father") && a.boarding
+    step(mut a, .Begin)
+    step(mut a, .Plotted { list: river() })
+    assert a.todo.any({ d => d is .NewBoard { list: _, ask: _ } }) && a.draft.value.is_empty() && !a.boarding
+    // One that comes after it was stopped is ignored.
+    a.todo = []
+    step(mut a, .Plotted { list: river() })
+    assert a.todo.is_empty()
+}
+
+// MARK: The media panel
+
+priv fn cards_of(a: App) -> str { joined(["${m.name.replace(" ", "_")}:${m.uses}" for m in a.media()]) }
+
+test "the media panel lists each shot's picture, then the ones no shot uses" {
+    let a = drawn()
+    assert a.has_side()
+    assert cards_of(a) == "1_·_The_river:1 2_·_First_step:1 3_·_Across:1 Reference:0"
+    step(mut a, .Have { files: ["/m/River/picture $n.png" for n in [6u64, 1u64, 2u64, 10u64, 3u64, 4u64]] })
+    assert cards_of(a) == "1_·_The_river:1 2_·_First_step:1 3_·_Across:1 Reference:0 Picture_10:0 Picture_6:0"
+}
+
+test "a picture can be used in another shot, counts there, and undo takes it back" {
+    let a = drawn()
+    step(mut a, .UsePicture { path: "/m/River/picture 1.png" })
+    assert a.trouble is .Some(_) && a.session.versions.len() == 1
+    step(mut a, .TakeShot { id: 2 })
+    assert a.shot_now() == .Some(1) && close_to(a.time, a.plan.shots[0].secs)
+    a.todo = []
+    step(mut a, .UsePicture { path: "/m/River/picture 2.png" })
+    assert a.plan.shots[1].art == "picture 2.png" && paints(a).is_empty() && a.trouble is .None
+    assert cards_of(a) == "1_·_The_river:2 3_·_Across:1 Reference:0 Picture_3:0"
+    step(mut a, .Undo)
+    assert a.plan.shots[1].art == "picture 3.png"
+}
+
+test "a picture that was brought in never has its number taken by a drawn one" {
+    let a = drawn()
+    step(mut a, .Added { files: ["/x/boat.JPG", "/x/notes.txt", "/x/tree.heic"] })
+    let first: u64 = 0
+    let n: u64 = 0
+    for d in a.todo { if d is .AddPictures { files, first: f } { first = f; n = files.len() } }
+    assert first == 5 && n == 2
+    for k in [5u64, 6u64] { step(mut a, .Painted { path: "/m/River/picture $k.png", ok: true, why: "" }) }
+    assert a.media().len() == 6 && a.plan.shots == a.built
+    step(mut a, .TakeShot { id: 1 })
+    a.todo = []
+    step(mut a, .Redraw)
+    assert a.plan.shots[0].art == "picture 7.png" && paints(a).len() == 1
+}
+
+test "a small picture is kept only while its storyboard is open" {
+    let a = opened()
+    step(mut a, .Have { files: ["/m/River/picture 1.png"] })
+    assert a.todo.any({ d => d is .Picture { path: _ } })
+    a.todo = []
+    step(mut a, .Pictured { path: "/m/Other/picture 1.png", image: ui.ImageId.none() })
+    assert a.shown.is_empty() && a.todo.any({ d => d is .DropPictures { images: _ } })
+    step(mut a, .Pictured { path: "/m/River/picture 1.png", image: ui.ImageId.none() })
+    assert a.shown("/m/River/picture 1.png") is .Some(_)
+    step(mut a, .Opened { session: new_board("/m/Sea/Sea.board", river(), "the sea", 1), env: [], fps: 30.0 })
+    assert a.shown.is_empty()
+}
+
+test "a picture dropped where there is no storyboard says what to do" {
+    let a = App { codex: true }
+    step(mut a, .Chosen { path: "/x/boat.png" })
+    assert a.trouble is .Some(_) && a.attached is .None
+}

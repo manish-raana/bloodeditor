@@ -17,10 +17,11 @@ fn home(a: App, mut v: ui.View<Msg>) {
     v.scroll("home", ui.Box { style: filled(mut v, WORK), w: .Fill, h: .Fixed { pt: a.win_h - a.top_h() }, pad: ui.Insets { left: side, right: side, bottom: 40.0 } }) { mut v =>
         v.col("page", ui.Box { gap: 0.0, align: .Center, w: .Fixed { pt: grid_w(a) } }) { mut v =>
             drop_by(mut v, "top", head_room(a))
-            v.text("title", if a.taping == .No { "What are you editing?" } else { "Recording your screen" }, v.style(ui.Style { color: .Some(rgb(INK)), font: ui.Font { line_height: 28.0, ..type_of(20.0, SEMI) }, ..ui.Style.plain() }))
+            v.text("title", if a.taping == .No { (if a.boarding { "What is the video about?" } else { "What are you editing?" }) } else { "Recording your screen" }, v.style(ui.Style { color: .Some(rgb(INK)), font: ui.Font { line_height: 28.0, ..type_of(20.0, SEMI) }, ..ui.Style.plain() }))
             drop_by(mut v, "g1", 16.0)
             if a.trouble is .Some(_) { v.col("wrong", ui.Box { w: .Hug, h: .Fixed { pt: 58.0 } }) { mut v => notice(a, home_w(a), mut v) } }
             if a.taping == .No { message(a, mut v) } else { recorder(a, mut v) }
+            if a.boarding && a.taping == .No { v.col("how", ui.Box { w: .Fixed { pt: home_w(a) }, pad: ui.Insets { left: 16.0, right: 16.0, top: 8.0 } }) { mut v => v.text_box("text", "You get a list of shots with their length and what is said, and can play it through. Pictures are only drawn when you ask for them.", .Fill, .Hug, ink(mut v, 12.0, FAINT)) } }
             drop_by(mut v, "g2", 36.0)
             videos(a, mut v)
         }
@@ -30,7 +31,7 @@ fn home(a: App, mut v: ui.View<Msg>) {
 /// The box a video is dropped in and a first request is written in.
 priv fn message(a: App, mut v: ui.View<Msg>) {
     let w = home_w(a)
-    let shape = v.style(ui.Style { bg: .Some(rgb(SIDE)), border_w: if a.hover { 2.0 } else { 1.0 }, border: .Some(rgb(if a.hover { PICKED } else { 0x3A3A40u32 })), radius: 10.0, ..ui.Style.plain() })
+    let shape = v.style(ui.Style { bg: .Some(rgb(SIDE)), border_w: if a.hover { 2.0 } else { 1.0 }, border: .Some(rgb(if a.hover { PICKED } else { EDGE })), radius: 10.0, ..ui.Style.plain() })
     v.col("message", ui.Box { w: .Fixed { pt: w }, style: shape, gap: 0.0, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 6.0 } }) { mut v =>
         if a.attached is .Some(path) {
             v.row("clip", ui.Box { h: .Fixed { pt: 58.0 }, gap: 10.0, align: .Center, pad: ui.Insets { left: 6.0, right: 4.0 } }) { mut v =>
@@ -43,7 +44,7 @@ priv fn message(a: App, mut v: ui.View<Msg>) {
         v.stack("words", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 } }) { mut v =>
             let none = ui.Color.clear()
             let st = v.style(ui.Style { bg: .Some(none), hover_bg: .Some(none), pressed_bg: .Some(none), color: .Some(rgb(if a.draft.value.is_empty() { FAINT } else { INK })), caret_ink: .Some(rgb(PICKED)), pad: ui.Insets { left: 8.0, right: 8.0, top: 13.0, bottom: 11.0 }, font: type_of(14.0, REGULAR), ..ui.Style.plain() })
-            v.text_field("ask", if a.talking is .Some(_) { if a.ear { "Listening…" } else { "Turning the microphone on…" } } else if a.hover { "Drop it here" } else if a.attached is .Some(_) { "Describe your edit, or press Return to open it" } else { "Drop a video here and describe your edit" }, a.draft, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: st }, { move change => .Draft { change } })
+            v.text_field("ask", if a.talking is .Some(_) { if a.ear { "Listening…" } else { "Turning the microphone on…" } } else if a.boarding { "Who is in it, what happens, how many shots" } else if a.hover { "Drop it here" } else if a.attached is .Some(_) { "Describe your edit, or press Return to open it" } else { "Drop a video here and describe your edit" }, a.draft, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: st }, { move change => .Draft { change } })
         }
         v.row("tools", ui.Box { h: .Fixed { pt: 36.0 }, gap: 0.0, align: .Center }) { mut v =>
             tool(mut v, "add", "plus", "Choose a video", false, true, .PickClip)
@@ -51,9 +52,22 @@ priv fn message(a: App, mut v: ui.View<Msg>) {
             opener(mut v, "effort", "", effort_label(a.settings.effort), a.menu == .Effort, true, .Open { menu: .Effort })
             push(mut v, "push")
             if a.stage == .Opening { ui.kit.spinner(mut v, "spin", 16.0, rgb(DIM)); over_by(mut v, "g", 6.0) }
+            else if a.plotting is .Some(_) {
+                waiting(mut v, "plotting", "Writing the shot list")
+                over_by(mut v, "g", 10.0)
+                button(mut v, "stop", "Stop", .Quiet, true, .StopPlot)
+            } else if a.boarding {
+                mic(a, true, mut v)
+                over_by(mut v, "g", 4.0)
+                button(mut v, "back", "Cancel", .Bare, true, .Storyboard { on: false })
+                over_by(mut v, "g2", 6.0)
+                button(mut v, "write", "Write shot list", .Main, !a.draft.value.trim().is_empty(), .Begin)
+            }
             else if a.attached is .None {
                 mic(a, true, mut v)
                 over_by(mut v, "g", 4.0)
+                button(mut v, "board", "Storyboard", .Quiet, true, .Storyboard { on: true })
+                over_by(mut v, "g3", 6.0)
                 button(mut v, "record", "Record screen", .Quiet, true, .Record)
                 over_by(mut v, "g2", 6.0)
                 button(mut v, "choose", "Choose video", .Main, true, .PickClip)
@@ -70,7 +84,7 @@ priv fn message(a: App, mut v: ui.View<Msg>) {
 /// and what can be said.
 priv fn recorder(a: App, mut v: ui.View<Msg>) {
     let w = home_w(a)
-    let shape = v.style(ui.Style { bg: .Some(rgb(SIDE)), border_w: 1.0, border: .Some(rgb(0x3A3A40u32)), radius: 10.0, ..ui.Style.plain() })
+    let shape = v.style(ui.Style { bg: .Some(rgb(SIDE)), border_w: 1.0, border: .Some(rgb(EDGE)), radius: 10.0, ..ui.Style.plain() })
     let (state, said, act) = match a.taping {
         .On { since, said } => (short_clock((if a.now > since { a.now - since } else { 0 }).to_f64()), if said.is_empty() { "Start talking. The microphone is on." } else { said.clone() }, "Stop")
         .Saving => ("Saving", "Your recording opens in a moment.", "")
@@ -84,7 +98,7 @@ priv fn recorder(a: App, mut v: ui.View<Msg>) {
             push(mut v, "push")
             if !act.is_empty() { button(mut v, "act", act, if live { .Main } else { .Quiet }, true, .Record) }
         }
-        v.col("words", ui.Box { h: .Fixed { pt: 46.0 }, pad: ui.Insets { top: 6.0 } }) { mut v => v.text_box("said", said, .Fill, .Hug, ink(mut v, 14.0, if live { 0xD6D6DCu32 } else { DIM })) }
+        v.col("words", ui.Box { h: .Fixed { pt: 46.0 }, pad: ui.Insets { top: 6.0 } }) { mut v => v.text_box("said", said, .Fill, .Hug, ink(mut v, 14.0, if live { SOFT } else { DIM })) }
         v.text_box("hint", "Say “scratch that” to drop the last take, “zoom in”, “zoom out”, “add a marker” or “stop recording”, with a short pause around it. They are cut from the video.", .Fill, .Hug, ink(mut v, 12.0, FAINT))
     }
 }

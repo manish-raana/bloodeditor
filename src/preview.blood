@@ -51,7 +51,7 @@ fn box_at(mut v: ui.View<Msg>, key: str, i: u64, x: f32, y: f32, w: f32, h: f32,
 }
 
 priv fn frame(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
-    v.stack("frame", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0u32)), radius: 4.0, clip_children: true, ..ui.Style.plain() }), ..ui.Box.fixed(w, h) }) { mut v =>
+    v.stack("frame", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0u32)), radius: if a.alone { 0.0 } else { 8.0 }, clip_children: true, ..ui.Style.plain() }), ..ui.Box.fixed(w, h) }) { mut v =>
         if a.seen {
             if ui.ExternalSlot.new(VIDEO_SLOT) is .Some(slot) {
                 let s = a.scale
@@ -134,13 +134,22 @@ priv fn typing_box(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
 
 // MARK: Playback
 
+/// The frame's size, or the shape it was cut to, and its frames a second.
+priv fn frame_facts(a: App) -> str {
+    let size = if a.plan.aspect.is_empty() { "${a.session.width.to_u64()}×${a.session.height.to_u64()}" } else { a.plan.aspect.clone() }
+    "$size · ${(a.fps + 0.5).to_u64()} fps"
+}
+
 priv fn playback(a: App, w: f32, mut v: ui.View<Msg>) {
     let ok = a.stage == .Ready
     let side = std.f32.floor((w - 190.0) / 2.0)
-    v.row("playback", ui.Box { gap: 0.0, align: .Center, ..ui.Box.fixed(w, BAR_H) }) { mut v =>
+    v.row("playback", ui.Box { gap: 0.0, align: .Center, style: filled(mut v, if a.alone { BACK } else { WORK }), ..ui.Box.fixed(w, BAR_H) }) { mut v =>
         v.row("left", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { left: 14.0 }, ..ui.Box.fixed(side, BAR_H) }) { mut v =>
-            v.text("now", timecode(a.time, a.fps), digits(mut v, 13.0, INK))
-            v.text("of", timecode(a.length, a.fps), digits(mut v, 13.0, FAINT))
+            // The timeline shows the time; without it the time goes here.
+            if a.alone {
+                v.text("now", timecode(a.time, a.fps), digits(mut v, 13.0, INK))
+                v.text("of", timecode(a.length, a.fps), digits(mut v, 13.0, FAINT))
+            } else if ok && side > 150.0 { v.row("facts", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, style: v.style(ui.Style { border_w: 1.0, border: .Some(rgb(EDGE)), radius: 6.0, ..ui.Style.plain() }), pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v => v.text("text", frame_facts(a), digits(mut v, 11.5, DIM)) } }
         }
         v.row("middle", ui.Box { gap: 4.0, align: .Center, justify: .Center, ..ui.Box.fixed(190.0, BAR_H) }) { mut v =>
             tool(mut v, "back", "backward.end.fill", "Previous clip (↑)", false, ok, .Skip { on: false })
@@ -151,7 +160,7 @@ priv fn playback(a: App, w: f32, mut v: ui.View<Msg>) {
         }
         v.row("right", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { right: 12.0 }, ..ui.Box.fixed(side, BAR_H) }) { mut v =>
             push(mut v, "push")
-            if a.loading && !a.playing { small(mut v, "busy", "Updating preview", 11.5, FAINT) }
+            if a.loading && !a.playing && side > 115.0 { small(mut v, "busy", "Updating preview", 11.5, FAINT) }
             else if a.playing && a.speed != 1.0 { v.text("speed", if a.speed < 0.0 { "Reverse" } else { "2×" }, digits(mut v, 12.0, DIM)) }
             else if a.session.duration - a.length > 0.05 && side > 250.0 { small(mut v, "saved", "${tenths(a.session.duration - a.length)} shorter than the original", 11.5, FAINT) }
             if a.alone { tool(mut v, "back", "rectangle.split.3x1", "Show the workspace (Esc)", false, true, if a.full { .Full { on: false } } else { .Alone { on: false } }) }

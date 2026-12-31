@@ -10,7 +10,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             if editing {
                 v.col("work", ui.Box { gap: 0.0, w: .Fill, h: .Fixed { pt: a.win_h - a.top_h() } }) { mut v =>
                     v.row("upper", ui.Box { gap: 0.0, align: .Start, w: .Fill, h: .Fixed { pt: a.body_h() } }) { mut v =>
-                        if a.has_side() { library(a, mut v) }
+                        if a.has_side() { shelf(a, mut v) }
                         center(a, mut v)
                         if a.panel_w() > 0.0 { panel(a, mut v) }
                     }
@@ -44,7 +44,7 @@ priv fn keys(a: App, editing: bool, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 48u32 }, cmd, .Fit)
     v.key(.Char { ch: 61u32 }, cmd, .Zoom { by: 1.4 })
     v.key(.Char { ch: 45u32 }, cmd, .Zoom { by: 1.0 / 1.4 })
-    v.key(.Enter, none, if a.naming is .Some(_) { .Named } else if a.typing { .Typed } else if a.field.value.trim().is_empty() && (a.pick is .Caption { word: _ } || a.pick is .Title { a: _ }) { .Type } else { .Send })
+    v.key(.Enter, none, if a.naming is .Some(_) { .Named } else if a.typing { .Typed } else if a.line_changed() { .Said } else if a.field.value.trim().is_empty() && (a.pick is .Caption { word: _ } || a.pick is .Title { a: _ }) { .Type } else { .Send })
     if a.typing || a.naming is .Some(_) { return }
     v.key(.Space, none, .PlayPause)
     v.key(.Char { ch: 106u32 }, none, .Rate { speed: -1.0 })
@@ -76,24 +76,36 @@ priv fn top_bar(a: App, editing: bool, mut v: ui.View<Msg>) {
     v.col("top", ui.Box { gap: 0.0, w: .Fill, h: .Fixed { pt: h }, style: filled(mut v, if a.alone { BACK } else { SIDE }) }) { mut v =>
         if a.alone { return }
         v.row("bar", ui.Box { h: .Fixed { pt: h - 1.0 }, gap: 2.0, align: .Center, pad: ui.Insets { left: a.lead(), right: 12.0 } }) { mut v =>
-            tool(mut v, "library", "sidebar.left", if a.has_side() { "Hide library" } else { "Show library" }, a.has_side(), editing, .Library)
+            tool(mut v, "library", "sidebar.left", if a.has_side() { "Hide media" } else { "Show media" }, a.has_side(), editing, .Library)
             tool(mut v, "home", "square.grid.2x2", "All videos", !editing, true, .Home)
             over_by(mut v, "gap", 4.0)
             for i in 0..a.tabs.len() { tab(a, i, mut v) }
             tool(mut v, "new", "plus", "New video", false, true, .NewVideo)
             push(mut v, "push")
             if editing {
-                tool(mut v, "undo", "arrow.uturn.backward", "Undo (⌘Z)", false, a.session.undo_to() is .Some(_) && a.asking is .None, .Undo)
-                tool(mut v, "redo", "arrow.uturn.forward", "Redo (⇧⌘Z)", false, !a.session.ahead.is_empty() && a.asking is .None, .Redo)
                 opener(mut v, "version", "clock.arrow.circlepath", "Version ${a.session.current + 1}", a.menu == .History, true, .Open { menu: .History })
                 tool(mut v, "alone", "rectangle.inset.filled", "Just the preview", false, true, .Alone { on: true })
                 tool(mut v, "panel", "sidebar.right", if a.settings.space.panel { "Hide side panel" } else { "Show side panel" }, a.settings.space.panel, true, .Panel)
                 over_by(mut v, "g", 4.0)
                 if a.saving is .Running { done } { button(mut v, "export", "Exporting ${(done * 100.0).to_u64()}%", .Quiet, true, .Exporter { on: true }) }
-                else { button(mut v, "export", "Export", .Main, a.stage == .Ready && !a.is_busy(), .Exporter { on: true }) }
+                else { export_button(a.stage == .Ready && !a.is_busy(), mut v) }
             }
         }
         rule_across(mut v, "edge")
+    }
+}
+
+priv fn export_button(on: bool, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(rgb(RED)), hover_bg: .Some(rgb(if on { RED_HOVER } else { RED })), radius: 7.0, opacity: if on { 1.0 } else { 0.35 }, ..ui.Style.plain() })
+    v.stack("export", ui.Box { style: st, ..ui.Box.fixed(86.0, 28.0) }) { mut v =>
+        v.row("face", ui.Box { align: .Center, justify: .Center, gap: 5.0, ..ui.Box.fixed(86.0, 28.0) }) { mut v =>
+            symbol(mut v, "icon", "square.and.arrow.up", 11.5, 0xFFFFFFu32)
+            bold(mut v, "label", "Export", 13.0, 0xFFFFFFu32)
+        }
+        v.decorative()
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(tint(0u32, 0.15)), color: .Some(ui.Color.clear()), hover_color: .Some(ui.Color.clear()), pressed_color: .Some(ui.Color.clear()), font: ui.Font { size_pt: 1.0 }, radius: 7.0, pad: ui.Insets.xy(0.0, 0.0), ..ui.Style.plain() })
+        v.button_box("hit", "Export", .Fixed { pt: 86.0 }, .Fixed { pt: 28.0 }, clear, if on { .Exporter { on: true } } else { .Tick })
+        if !on { v.describe(ui.DISABLED, "") }
     }
 }
 
@@ -116,42 +128,6 @@ fn slot_of(a: App, path: str) -> u32 {
     0u32
 }
 
-// MARK: Library
-
-priv fn library(a: App, mut v: ui.View<Msg>) {
-    v.row("library", ui.Box { gap: 0.0, style: filled(mut v, SIDE), ..ui.Box.fixed(SIDE_W, a.body_h()) }) { mut v =>
-        v.col("side", ui.Box { gap: 0.0, pad: ui.Insets { left: 8.0, right: 8.0, top: 8.0 }, ..ui.Box.fixed(SIDE_W - 1.0, a.body_h()) }) { mut v =>
-            v.text_field("find", "Search videos", a.find, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: field_style(mut v, a.find.value.is_empty(), 12.0) }, { move change => .Find { change } })
-            drop_by(mut v, "g", 8.0)
-            v.scroll("videos", ui.Box { gap: 2.0, pad: ui.Insets { bottom: 8.0 }, ..ui.Box.fill() }) { mut v =>
-                let shown: u64 = 0
-                for i in 0..a.library.len() {
-                    let it = a.library[i]
-                    if !matches(it.title, a.find.value) { continue }
-                    shown += 1
-                    library_item(a, it, i, mut v)
-                }
-                if shown == 0 { v.col("none", ui.Box { pad: ui.Insets { left: 6.0, top: 4.0 } }) { mut v => small(mut v, "text", if a.library.is_empty() { "No videos yet" } else { "Nothing called that" }, 12.0, FAINT) } }
-            }
-        }
-        rule_down(mut v, "edge", a.body_h())
-    }
-}
-
-priv fn library_item(a: App, it: Item, i: u64, mut v: ui.View<Msg>) {
-    let on = it.path == a.session.path
-    let st = v.style(ui.Style { bg: .Some(if on { rgb(HOVER) } else { ui.Color.clear() }), hover_bg: .Some(rgb(if on { HOVER } else { RAISED })), radius: 6.0, ..ui.Style.plain() })
-    v.row_ix(i, ui.Box { h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, style: st, pad: ui.Insets { left: 6.0, right: 4.0 } }) { mut v =>
-        picture(mut v, "still", it.slot, 25.0, 34.0, 4.0)
-        v.col("words", ui.Box { gap: 0.0 }) { mut v =>
-            fitted(mut v, "name", it.title, SIDE_W - 84.0, 12.5, MEDIUM, INK)
-            small(mut v, "when", "${short_clock(it.length)} · ${ago(a.now, it.edited)}", 11.0, FAINT)
-        }
-        if a.opening == .Some(it.path.clone()) { ui.kit.spinner(mut v, "spin", 13.0, rgb(DIM)) }
-    }
-    v.on_click(.OpenClip { path: it.path.clone() })
-}
-
 /// What went wrong, or where the export went.
 fn notice(a: App, w: f32, mut v: ui.View<Msg>) {
     v.row("notice", ui.Box { gap: 8.0, align: .Center, style: filled(mut v, RAISED), pad: ui.Insets { left: 14.0, right: 8.0 }, ..ui.Box.fixed(w, 48.0) }) { mut v =>
@@ -171,7 +147,7 @@ priv fn drop_target(a: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { overlay: true, bg: .Some(tint(BACK, 0.8)), border_w: 2.0, border: .Some(rgb(PICKED)), ..ui.Style.plain() })
     v.col("drop", ui.Box { align: .Center, justify: .Center, gap: 6.0, style: st, ..ui.Box.fixed(a.win_w, a.win_h) }) { mut v =>
         symbol(mut v, "icon", "arrow.down.to.line", 22.0, INK)
-        bold(mut v, "text", "Drop a video to open it, or a song to add it", 14.0, INK)
+        bold(mut v, "text", if a.plan.shots.is_empty() { "Drop a video to open it, or a song to add it" } else { "Drop a picture or a song to add it, or a video to open it" }, 14.0, INK)
     }
 }
 

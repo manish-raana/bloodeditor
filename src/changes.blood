@@ -51,6 +51,25 @@ priv fn style_rows(a: CaptionStyle, b: CaptionStyle) -> Vec<Row> {
 /// The difference between `a` and `b`, or `.None` when the finished video is the same.
 pub fn changed(a: Plan, b: Plan, src: Source) -> Option<Card> {
     if a == b { return .None }
+    if !b.shots.is_empty() {
+        // A storyboard's words and length are its plan's own. Its shots are compared first, then the
+        // rest as if the shots had been the same all along.
+        let own = Source { words: board_words(b.shots), dur: board_time(b.shots), faces: src.faces.clone(), shape: src.shape }
+        if a.shots == b.shots && a.scene == b.scene { return differ(a, b, own) }
+        let (titles, rows, at) = shot_changes(a, b)
+        let mid = a.clone()
+        mid.retake(b.shots.clone())
+        mid.scene = b.scene.clone()
+        if mid != b { if differ(mid, b, own) is .Some(c) { titles.push(c.title.clone()); for r in c.rows { rows.push(r.clone()) } } }
+        if titles.is_empty() { titles.push("Shots changed") }
+        let title = if titles.len() == 1 { titles[0].clone() } else if titles.len() == 2 { "${titles[0]}, ${lower(titles[1][0..1].clone())}${titles[1][1..titles[1].len()].clone()}" } else { "${titles.len()} changes" }
+        if titles.len() > 2 { let list = [Row { name: t.clone(), to: "" } for t in titles]; for r in rows { if list.len() < 10 { list.push(r.clone()) } }; rows = move list }
+        return .Some(Card { title, rows, at })
+    }
+    differ(a, b, src)
+}
+
+priv fn differ(a: Plan, b: Plan, src: Source) -> Option<Card> {
     let was = segments(a, src.words, src.env, src.dur)
     let now = segments(b, src.words, src.env, src.dur)
     let titles: Vec<str> = []

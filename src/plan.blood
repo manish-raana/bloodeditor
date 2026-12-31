@@ -107,6 +107,10 @@ pub struct Plan {
     /// How loud motion pieces are; 1 is as loud as the speech.
     sounds: f64 = 0.5
     sounds_off: bool = false
+    /// A storyboard's shots, in order, and what their pictures share (board.blood). Its clip is made from
+    /// them, so its length and words follow from the plan.
+    shots: Vec<Shot> = []
+    scene: Scene = Scene {}
 }
 
 /// One piece of the source clip in the finished video.
@@ -182,7 +186,10 @@ pub fn Plan.shape(p: Plan, w: f64, h: f64) -> f64 {
     match p.aspect { "9:16" => 9.0 / 16.0, "16:9" => 16.0 / 9.0, "1:1" => 1.0, "4:5" => 0.8, _ => if h > 0.0 { w / h } else { 1.0 } }
 }
 
+/// Where clips divide on the timeline: the user's splits, and a storyboard's shots.
+pub fn Plan.seams(p: Plan) -> Vec<f64> { if p.shots.is_empty() { p.splits.clone() } else { shot_starts(p.shots) } }
+
 /// Whether two plans keep the same pieces of clip with the same framing.
 pub fn same_cuts(a: Plan, b: Plan) -> bool {
-    a.max_pause == b.max_pause && a.pad_before == b.pad_before && a.pad_after == b.pad_after && a.threshold == b.threshold && a.removed == b.removed && a.cuts == b.cuts && a.holds == b.holds && a.zooms == b.zooms && a.zooms_off == b.zooms_off
+    a.max_pause == b.max_pause && a.pad_before == b.pad_before && a.pad_after == b.pad_after && a.threshold == b.threshold && a.removed == b.removed && a.cuts == b.cuts && a.holds == b.holds && a.zooms == b.zooms && a.zooms_off == b.zooms_off && a.shots == b.shots
 }

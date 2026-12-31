@@ -5,22 +5,28 @@ pub fn rgb(v: u32) -> ui.Color { ui.Color.from_rgb(v, 1.0) }
 fn tint(v: u32, a: f32) -> ui.Color { ui.Color.from_rgb(v, a) }
 
 /// Surfaces, from the back to the front.
-const BACK: u32 = 0x111113u32
-const WORK: u32 = 0x171719u32
-const SIDE: u32 = 0x1C1C1Fu32
-const RAISED: u32 = 0x242427u32
-const HOVER: u32 = 0x2B2B2Fu32
-const PRESS: u32 = 0x34343Au32
-const LINE: u32 = 0x303034u32
-const INK: u32 = 0xF5F5F7u32
-const DIM: u32 = 0xA1A1AAu32
-const FAINT: u32 = 0x777780u32
+const BACK: u32 = 0x08080Cu32
+const WORK: u32 = 0x0D0D13u32
+const SIDE: u32 = 0x12121Au32
+const RAISED: u32 = 0x1C1C27u32
+const HOVER: u32 = 0x252532u32
+const PRESS: u32 = 0x30303Fu32
+const LINE: u32 = 0x23232Fu32
+/// The outline of fields, cards and menus.
+const EDGE: u32 = 0x343445u32
+const INK: u32 = 0xF4F4F9u32
+const SOFT: u32 = 0xD2D2DEu32
+const DIM: u32 = 0xA2A2B3u32
+const FAINT: u32 = 0x7E7E91u32
 const RED: u32 = 0xF04455u32
 const RED_HOVER: u32 = 0xF55C6Bu32
 const GOLD: u32 = 0xD9AF62u32
 const BLUE: u32 = 0x749BDBu32
 /// What is selected.
 const PICKED: u32 = 0x6B8AFDu32
+/// The symbol of something that is switched on.
+const LIT: u32 = 0xA9BAFFu32
+const LIT_BED: u32 = 0x23263Du32
 const GREEN: u32 = 0x6FBF8Bu32
 
 const REGULAR: u8 = 0u8
@@ -79,11 +85,11 @@ fn tool(mut v: ui.View<Msg>, key: str, name: str, label: str, lit: bool, on: boo
 fn tool_of(mut v: ui.View<Msg>, key: str, name: str, label: str, size: f32, pt: f32, lit: bool, on: bool, move msg: Msg) {
     v.stack(key, ui.Box.fixed(size, size)) { mut v =>
         let base = control(.Bare, on, 6.0)
-        let clear = v.style(ui.Style { bg: .Some(if lit { rgb(HOVER) } else { ui.Color.clear() }), color: .Some(ui.Color.clear()), hover_color: .Some(ui.Color.clear()), pressed_color: .Some(ui.Color.clear()), font: ui.Font { size_pt: 1.0 }, pad: ui.Insets.xy(0.0, 0.0), ..base })
+        let clear = v.style(ui.Style { bg: .Some(if lit { rgb(LIT_BED) } else { ui.Color.clear() }), color: .Some(ui.Color.clear()), hover_color: .Some(ui.Color.clear()), pressed_color: .Some(ui.Color.clear()), font: ui.Font { size_pt: 1.0 }, pad: ui.Insets.xy(0.0, 0.0), ..base })
         v.button_box("hit", label, .Fixed { pt: size }, .Fixed { pt: size }, clear, if on { move msg } else { .Tick })
         if !on { v.describe(ui.DISABLED, "") }
         v.row("face", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(size, size) }) { mut v =>
-            v.system_symbol("icon", name, std.f32.round(pt * 1.6), pt, 1u8, .Color { color: if !on { tint(FAINT, 0.55) } else if lit { rgb(INK) } else { rgb(DIM) } })
+            v.system_symbol("icon", name, std.f32.round(pt * 1.6), pt, 1u8, .Color { color: if !on { tint(FAINT, 0.55) } else if lit { rgb(LIT) } else { rgb(DIM) } })
             v.decorative()
         }
     }
@@ -107,7 +113,7 @@ fn opener(mut v: ui.View<Msg>, key: str, name: str, label: str, open: bool, on: 
     let st = v.style(ui.Style { bg: .Some(if open { rgb(HOVER) } else { ui.Color.clear() }), hover_bg: .Some(if on { rgb(HOVER) } else { ui.Color.clear() }), radius: 6.0, opacity: if on { 1.0 } else { 0.35 }, ..ui.Style.plain() })
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center, style: st, pad: ui.Insets { left: 8.0, right: 6.0 } }) { mut v =>
         if !name.is_empty() { symbol(mut v, "icon", name, 12.0, DIM) }
-        bold(mut v, "label", label, 12.0, if open { INK } else { 0xCFCFD6u32 })
+        bold(mut v, "label", label, 12.0, if open { INK } else { SOFT })
         symbol(mut v, "more", "chevron.down", 8.0, FAINT)
     }
     v.on_click(if on { move msg } else { .Tick })
@@ -117,7 +123,7 @@ fn opener(mut v: ui.View<Msg>, key: str, name: str, label: str, open: bool, on: 
 fn chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     let font = ui.Font { align: .Center, ..type_of(12.0, REGULAR) }
     let w = std.f32.ceil(v.measure_text(label, font)) + 18.0
-    let st = v.style(ui.Style { bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(HOVER)), pressed_bg: .Some(rgb(PRESS)), color: .Some(rgb(0xD4D4DAu32)), hover_color: .Some(rgb(INK)), radius: 6.0, font, pad: ui.Insets.xy(0.0, 0.0), opacity: if on { 1.0 } else { 0.4 }, ..ui.Style.plain() })
+    let st = v.style(ui.Style { bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(HOVER)), pressed_bg: .Some(rgb(PRESS)), color: .Some(rgb(SOFT)), hover_color: .Some(rgb(INK)), radius: 6.0, font, pad: ui.Insets.xy(0.0, 0.0), opacity: if on { 1.0 } else { 0.4 }, ..ui.Style.plain() })
     v.button_box(key, label, .Fixed { pt: w }, .Fixed { pt: 26.0 }, st, if on { move msg } else { .Tick })
 }
 pub fn chip_w(mut v: ui.View<Msg>, label: str) -> f32 { std.f32.ceil(v.measure_text(label, type_of(12.0, REGULAR))) + 18.0 }
@@ -152,7 +158,7 @@ fn slider(a: App, mut v: ui.View<Msg>, p: Prop, w: f32) {
         }
         v.stack("bar", ui.Box.fixed(w, 20.0)) { mut v =>
             v.col("track", ui.Box { justify: .Center, ..ui.Box.fixed(w, 20.0) }) { mut v =>
-                v.row("line", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(PRESS)), radius: 1.5, clip_children: true, ..ui.Style.plain() }), ..ui.Box.fixed(w, 3.0) }) { mut v => v.rect("full", ui.Box { style: filled(mut v, 0x8C8C96u32), ..ui.Box.fixed(std.num.max(x + 6.0, 1.0), 3.0) }) }
+                v.row("line", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(PRESS)), radius: 1.5, clip_children: true, ..ui.Style.plain() }), ..ui.Box.fixed(w, 3.0) }) { mut v => v.rect("full", ui.Box { style: filled(mut v, LIT), ..ui.Box.fixed(std.num.max(x + 6.0, 1.0), 3.0) }) }
             }
             v.decorative()
             v.row("knob-row", ui.Box { align: .Center, ..ui.Box.fixed(w, 20.0) }) { mut v => over_by(mut v, "over", x); v.rect("knob", ui.Box { style: rounded(mut v, INK, 6.0), ..ui.Box.fixed(12.0, 12.0) }) }
@@ -175,7 +181,7 @@ fn slider(a: App, mut v: ui.View<Msg>, p: Prop, w: f32) {
 /// A named setting that is on or off.
 fn toggle(mut v: ui.View<Msg>, key: str, label: str, on: bool, w: f32, move msg: Msg) {
     v.row(key, ui.Box { align: .Center, ..ui.Box.fixed(w, 28.0) }) { mut v =>
-        small(mut v, "label", label, 12.0, 0xD4D4DAu32)
+        small(mut v, "label", label, 12.0, SOFT)
         push(mut v, "push")
         v.row("track", ui.Box { align: .Center, pad: ui.Insets { left: if on { 14.0 } else { 2.0 } }, style: rounded(mut v, if on { PICKED } else { PRESS }, 9.0), ..ui.Box.fixed(30.0, 18.0) }) { mut v => v.rect("knob", ui.Box { style: rounded(mut v, 0xFFFFFFu32, 7.0), ..ui.Box.fixed(14.0, 14.0) }) }
     }
@@ -190,7 +196,7 @@ fn field_style(mut v: ui.View<Msg>, empty: bool, pt: f32) -> ui.StyleId {
 
 /// The surface menus are on.
 fn menu_style(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(RAISED)), border_w: 1.0, border: .Some(rgb(0x3C3C42u32)), radius: 9.0, shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.5, fade_enter: true, ..ui.Style.plain() })
+    v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(RAISED)), border_w: 1.0, border: .Some(rgb(EDGE)), radius: 9.0, shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.5, fade_enter: true, ..ui.Style.plain() })
 }
 fn choice(mut v: ui.View<Msg>, key: str, label: str, note: str, on: bool, move msg: Msg) {
     let st = v.style(ui.Style { overlay: true, bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(PRESS)), radius: 5.0, ..ui.Style.plain() })
@@ -215,7 +221,7 @@ fn picture(mut v: ui.View<Msg>, key: str, slot: u32, w: f32, h: f32, radius: f32
 }
 
 fn waiting(mut v: ui.View<Msg>, key: str, label: str) {
-    v.row(key, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+    v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
         ui.kit.spinner(mut v, "spin", 13.0, rgb(DIM))
         small(mut v, "label", label, 13.0, DIM)
     }

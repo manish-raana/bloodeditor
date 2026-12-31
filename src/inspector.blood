@@ -13,6 +13,7 @@ fn properties(a: App, w: f32, h: f32, mut v: ui.View<Msg>) {
                 .Song => { heading(mut v, "music", "Music"); song_part(a, in_w, mut v) }
                 .Cut { a: from, b } => cut_part(a, from, b, in_w, mut v)
                 .Clips { spans } => clip_part(a, spans, in_w, mut v)
+                .Shot { id: _ } => shot_part(a, in_w, mut v)
                 .None => {
                     choices(mut v, "part", in_w, [("Captions", a.part == 0), ("Video", a.part == 1), ("Sound", a.part == 2)], true, { i => .Part { i } })
                     drop_by(mut v, "g", 14.0)
@@ -107,7 +108,7 @@ priv fn caption_part(a: App, w: f32, mut v: ui.View<Msg>) {
         at += 3
     }
     style_part(a, s, w, mut v)
-    if a.pick is .Caption { word: _ } { return }
+    if a.pick is .Caption { word: _ } || !a.plan.shots.is_empty() { return }
     section(mut v, "speech", "Speech recognition")
     let apple = a.settings.speech == "apple"
     choices(mut v, "by", w, [("TinyASR", !apple), ("Apple", apple)], true, { i => .Speech { name: if i == 1 { "apple" } else { "" } } })
@@ -119,7 +120,7 @@ priv fn preset(a: App, p: Preset, i: u64, w: f32, now: CaptionStyle, mut v: ui.V
     let on = CaptionStyle { show: now.show, upper: now.upper, ..p.style.clone() } == now
     let h = std.f32.round(w * 0.5)
     v.col_at("preset", i, ui.Box { w: .Fixed { pt: w }, gap: 3.0, align: .Center }) { mut v =>
-        v.stack("sample", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0x2A2C33u32)), hover_bg: .Some(rgb(0x363944u32)), radius: 6.0, clip_children: true, border_w: if on { 2.0 } else { 0.0 }, border: .Some(rgb(PICKED)), ..ui.Style.plain() }), ..ui.Box.fixed(w, h) }) { mut v =>
+        v.stack("sample", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0x23232Fu32)), hover_bg: .Some(rgb(0x30303Fu32)), radius: 6.0, clip_children: true, border_w: if on { 2.0 } else { 0.0 }, border: .Some(rgb(PICKED)), ..ui.Style.plain() }), ..ui.Box.fixed(w, h) }) { mut v =>
             if ui.ExternalSlot.new(FIRST_SAMPLE + i.to_u32()) is .Some(slot) { v.image("image", ui.Size { w, h }, ui.ImageId.external(slot)) }
         }
         small(mut v, "name", p.name, 11.0, if on { INK } else { DIM })
@@ -228,6 +229,43 @@ priv fn clip_part(a: App, spans: [Span], w: f32, mut v: ui.View<Msg>) {
     }
 }
 
+/// A storyboard's shot: what is in it, what is said, how long it lasts.
+priv fn shot_part(a: App, w: f32, mut v: ui.View<Msg>) {
+    let .Some(i) = a.shot_now() else { return }
+    let s = a.plan.shots[i]
+    let ok = a.can_edit()
+    v.row("head", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
+        fitted(mut v, "text", a.pick_text(), w - 62.0, 13.0, SEMI, INK)
+        push(mut v, "push")
+        tool_of(mut v, "sooner", "chevron.left", "Move this shot earlier", 26.0, 10.0, false, ok && i > 0, .Reorder { on: false })
+        tool_of(mut v, "later", "chevron.right", "Move this shot later", 26.0, 10.0, false, ok && i + 1 < a.plan.shots.len(), .Reorder { on: true })
+    }
+    drop_by(mut v, "g0", 4.0)
+    v.text_box("see", s.see, .Fill, .Hug, ink(mut v, 13.0, SOFT))
+    drop_by(mut v, "g1", 6.0)
+    v.text_box("see-hint", "To change the picture, tell the assistant what should be different. Only this shot is drawn again.", .Fill, .Hug, ink(mut v, 11.5, FAINT))
+    section(mut v, "say", "What is said")
+    v.text_field("line", "Nothing", a.line, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: field_style(mut v, a.line.value.is_empty(), 12.5) }, { move change => .Line { change } })
+    if a.line_changed() {
+        drop_by(mut v, "say-g", 6.0)
+        button_h(mut v, "keep", "Use this line", .Main, ok, 26.0, .Said)
+    } else if talk_time(s.say) > s.secs + 0.25 {
+        drop_by(mut v, "say-g", 6.0)
+        v.text_box("say-hint", "Read aloud at an easy pace this takes ${tenths(talk_time(s.say))}, so it is rushed here.", .Fill, .Hug, ink(mut v, 11.5, GOLD))
+    }
+    section(mut v, "time", "Timing")
+    slider(a, mut v, .ShotSecs, w)
+    drop_by(mut v, "g2", 4.0)
+    small(mut v, "glide-label", "Drift", 12.0, DIM)
+    drop_by(mut v, "g3", 4.0)
+    choices(mut v, "glide", w, [("In", s.glide == "in"), ("Out", s.glide == "out"), ("Left", s.glide == "left"), ("Right", s.glide == "right"), ("Still", s.glide == "still")], ok, { i => .Glide { name: match i { 0 => "in", 1 => "out", 2 => "left", 3 => "right", _ => "still" } } })
+    drop_by(mut v, "g4", 14.0)
+    v.row("do", ui.Box { h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+        if a.is_painting(s.art) { waiting(mut v, "drawing", "Drawing this shot") } else if a.is_drawn(s.art) { button_h(mut v, "again", "Draw again", .Quiet, ok, 26.0, .Redraw) }
+        button_h(mut v, "off", "Remove shot", .Quiet, ok && a.plan.shots.len() > 1, 26.0, .Delete)
+    }
+}
+
 priv fn silence_part(a: App, w: f32, mut v: ui.View<Msg>) {
     let now = silence_name(a.plan)
     choices(mut v, "level", w, [("Off", now == "off"), ("Gentle", now == "gentle"), ("Balanced", now == "balanced"), ("Tight", now == "aggressive")], a.can_edit(), { i => .Edit { c: .Silence { level: match i { 0 => "off", 1 => "gentle", 2 => "balanced", _ => "aggressive" } }, live: false } })
@@ -249,11 +287,13 @@ priv fn video_part(a: App, w: f32, mut v: ui.View<Msg>) {
         toggle(mut v, "whole", "Show the whole picture", p.fit, w, .Edit { c: .Whole { on: !p.fit }, live: false })
         if !p.fit { slider(a, mut v, .FrameX, w); slider(a, mut v, .FrameY, w) }
     }
+    if !p.shots.is_empty() { return }
     section(mut v, "silence", "Silence")
     silence_part(a, w, mut v)
 }
 
 priv fn sound_part(a: App, w: f32, mut v: ui.View<Msg>) {
+    if !a.plan.shots.is_empty() { heading(mut v, "music", "Music"); song_part(a, w, mut v); return }
     heading(mut v, "voice", "Original sound")
     toggle(mut v, "on", "Play the sound", !a.plan.muted, w, .Mute)
     slider(a, mut v, .Volume, w)

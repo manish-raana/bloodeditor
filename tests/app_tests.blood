@@ -328,7 +328,8 @@ test "dragging on the preview in the window draws the box where the pointer went
     step(mut a, .Point)
     let (w, h) = a.video_size()
     let (sw, sh) = a.stage()
-    let (x, y) = ((sw - w) / 2.0 + w * 0.25, a.top_h() + (sh - h) / 2.0 + h * 0.25)
+    assert a.has_side()
+    let (x, y) = (SIDE_W + (sw - w) / 2.0 + w * 0.25, a.top_h() + (sh - h) / 2.0 + h * 0.25)
     play(mut a, [.Move { x, y }, .Down { x, y }, .Move { x: x + w * 0.1, y: y + h * 0.1 }, .Move { x: x + w * 0.5, y: y + h * 0.25 }, .Up { x: x + w * 0.5, y: y + h * 0.25 }])
     assert a.marks.len() == 1
     let m = a.marks[0]
@@ -346,8 +347,9 @@ test "a press on the timeline in the window lands on the moment under it" {
 test "the layout fits at the smallest and a large window, with every panel" {
     for (w, h) in [(960.0f32, 640.0f32), (1280.0f32, 840.0f32), (2200.0f32, 1300.0f32)] {
         let a = ready()
+        a.settings.space.panel_w = 480.0
         step(mut a, .Sized { w, h })
-        step(mut a, .Library)
+        assert a.has_side() && a.panel_w() >= 300.0 && a.center_w() + a.panel_w() + SIDE_W <= w + 0.5
         let (vw, vh) = a.video_size()
         let (sw, sh) = a.stage()
         assert vw <= sw && vh <= sh && vh > 150.0
@@ -427,7 +429,7 @@ test "Escape closes the export sheet, and the tabs and menus answer a press" {
     let y = a.top_h() + PANEL_TABS_H / 2.0
     play(mut a, [.Move { x, y }, .Down { x, y }, .Up { x, y }])
     assert a.tab() == .Transcript
-    let hx = 1280.0 - 160.0
+    let hx = 1280.0 - 200.0
     play(mut a, [.Move { x: hx, y: 22.0 }, .Down { x: hx, y: 22.0 }, .Up { x: hx, y: 22.0 }])
     assert a.menu == .History
     play(mut a, [.Key { key: .Escape }])
@@ -446,4 +448,17 @@ test "M marks, and Command J and R turn on the microphone and the recorder" {
     assert a.taping == .Starting && a.page == .Home && a.talking is .None && a.todo.any({ d => d == Do.Record })
     step(mut a, .Speech { name: "apple" })
     assert a.settings.speech == "apple" && a.todo.any({ d => d is .SaveSettings })
+}
+
+test "the lowest timeline still shows every track, and a taller one names the clips" {
+    let a = ready()
+    a.settings.space.timeline_h = 100.0
+    assert a.timeline_h() == TIMELINE_MIN && a.tracks().h + TOOLS_H <= a.timeline_h() && a.strip_h() == 0.0
+    a.settings.space.timeline_h = 300.0
+    assert a.strip_h() == STRIP_H && a.tracks().video.h - a.strip_h() > 40.0
+    // The strip is part of the clip: a press on it picks the clip.
+    let x = a.x_of(3.0)
+    let y = a.tracks().video.y + FLAG_H + 2.0
+    drag(mut a, x, y, x, y)
+    assert a.pick is .Clips { spans: _ }
 }

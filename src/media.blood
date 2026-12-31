@@ -25,7 +25,7 @@ pub extern service Native {
     fn rate(speed: f64) -> i32 = "be_rate"
     fn seek(t: f64) = "be_seek"
     fn frame() -> u64 = "be_frame"
-    fn timeline(clips: [f64], from: f64, pps: f64, w: f64, video_h: f64, audio_h: f64, muted: i32) = "be_timeline"
+    fn timeline(clips: [f64], from: f64, pps: f64, w: f64, video_h: f64, strip_h: f64, audio_h: f64, muted: i32) = "be_timeline"
     fn strip() -> u64 = "be_strip"
     fn wave() -> u64 = "be_wave"
     fn strip_busy() -> i32 = "be_strip_busy"
@@ -33,6 +33,10 @@ pub extern service Native {
     fn sample(slot: i32, style: [u8]) = "be_sample"
     fn thumb_ready() -> i32 = "be_thumb_ready"
     fn thumb_take(slot: i32) -> u64 = "be_thumb_take"
+    fn card(path: [u8]) = "be_card"
+    fn card_next(mut out: [u8]) -> u64 = "be_card_next"
+    fn card_take(mut out: [u8]) -> i32 = "be_card_take"
+    fn keep_picture(from: [u8], to: [u8]) -> i32 = "be_keep_picture"
     fn title_hole(from: f64, drag_from: f64, drag_to: f64) = "be_title_hole"
     fn is_full() -> i32 = "be_is_full"
     fn full(on: i32) = "be_full"
@@ -47,6 +51,9 @@ pub extern service Native {
     fn accept_drops() -> i32 = "be_accept_drops"
     fn drop_hover() -> i32 = "be_drop_hover"
     fn take_drop(mut out: [u8]) -> u64 = "be_take_drop"
+    fn board(json: [u8]) = "be_board"
+    fn board_state() -> i32 = "be_board_state"
+    fn board_path(mut out: [u8]) -> u64 = "be_board_path"
     fn pump(seconds: f64) = "be_pump"
 }
 
@@ -68,6 +75,23 @@ pub fn program_dir() -> str needs { Native } {
     let buf = Vec.filled<u8>(4096, 0u8)
     let n = Native.program_dir(mut buf)
     text_from(buf, n)
+}
+
+/// The clip `Native.board` made last.
+pub fn board_clip() -> str needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0u8)
+    let n = Native.board_path(mut buf)
+    text_from(buf, n)
+}
+
+/// The next picture the media panel asked for, if one is ready: its file and its pixels.
+pub fn next_card() -> Option<(str, Vec<u8>)> needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0u8)
+    let n = Native.card_next(mut buf)
+    if n == 0 { return .None }
+    let px = Vec.filled<u8>(CARD_PX_W * CARD_PX_H * 4, 0u8)
+    if Native.card_take(mut px) == 0 { return .None }
+    .Some((text_from(buf, n), px))
 }
 
 /// A movie dropped on the window since the last call.

@@ -7,7 +7,7 @@
 static NSString *dropped; static _Atomic int hovering;
 static NSURL *movie_in(id<NSDraggingInfo> info) {
     NSArray *u = [info.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{
-        NSPasteboardURLReadingFileURLsOnlyKey: @YES, NSPasteboardURLReadingContentsConformToTypesKey: @[@"public.movie", @"public.audio"]}];
+        NSPasteboardURLReadingFileURLsOnlyKey: @YES, NSPasteboardURLReadingContentsConformToTypesKey: @[@"public.movie", @"public.audio", @"public.image"]}];
     return u.firstObject;
 }
 static NSDragOperation drag_in(id self, SEL _c, id<NSDraggingInfo> i) { BOOL ok = movie_in(i) != nil; hovering = ok; return ok ? NSDragOperationCopy : NSDragOperationNone; }

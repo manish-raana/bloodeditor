@@ -101,13 +101,17 @@ pub fn Session.save(s: Session) needs { std.sys.Env, std.sys.Fs } fails { std.sy
     std.sys.Fs.write_atomic(file_for(s.path), std.bytes.of_str(text))?
 }
 
-/// The saved session for `path`, unless the file there is a different length now.
-pub fn Session.reopen(path: str, duration: f64) -> Option<Session> needs { std.sys.Env, std.sys.Fs } {
+/// The saved session for `path`.
+pub fn Session.saved(path: str) -> Option<Session> needs { std.sys.Env, std.sys.Fs } {
     let text = try { std.sys.Fs.read_text(file_for(path))? } catch { _ => return .None }
     let s = try { std.json.decode<Session>(text)? } catch { _ => return .None }
+    if s.versions.is_empty() || s.current >= s.versions.len() { .None } else { .Some(s) }
+}
+/// The same, unless the file there is a different length now.
+pub fn Session.reopen(path: str, duration: f64) -> Option<Session> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(s) = Session.saved(path) else { return .None }
     let off = s.duration - duration
-    if off > 0.05 || off < -0.05 || s.versions.is_empty() || s.current >= s.versions.len() { return .None }
-    .Some(s)
+    if off > 0.05 || off < -0.05 { .None } else { .Some(s) }
 }
 
 /// A file's name without its folder and ending.

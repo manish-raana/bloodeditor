@@ -23,6 +23,7 @@ priv fn settle(state: || -> i32) -> i32 needs { Native } {
 }
 
 pub fn open_clip(path: str) needs { Native } fails { Stopped } {
+    if is_board(path) { fail Stopped { why: "Open storyboards in the app; the command line edits videos." } }
     Native.import_clip(std.bytes.of_str(path))
     if settle({ => Native.import_state() }) != DONE { fail Stopped { why: media_error() } }
 }

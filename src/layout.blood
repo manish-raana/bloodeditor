@@ -4,16 +4,20 @@
 namespace bloodeditor
 
 pub const TOP_H: f32 = 44.0
-pub const SIDE_W: f32 = 236.0
+pub const SIDE_W: f32 = 269.0
 /// The playback bar under the preview, and the timeline's toolbar.
 pub const BAR_H: f32 = 44.0
-pub const TOOLS_H: f32 = 36.0
+pub const TOOLS_H: f32 = 42.0
+/// The least room the timeline needs to show every track.
+pub const TIMELINE_MIN: f32 = 240.0
 /// The track names left of the timeline, and the room right of it.
-pub const NAMES_W: f32 = 108.0
+pub const NAMES_W: f32 = 136.0
+/// The part of it that is empty, so the playhead has room at the start of the video.
+pub const LEAD_IN: f32 = 9.0
 pub const TAIL_W: f32 = 16.0
 pub const STAGE_PAD: f32 = 16.0
 /// The controls at the right of the title bar, and the tabs left of them.
-pub const RIGHT_W: f32 = 318.0
+pub const RIGHT_W: f32 = 276.0
 pub const TAB_W: f32 = 150.0
 pub const PANEL_TABS_H: f32 = 40.0
 /// Where the title bar's controls start, right of the window's own buttons.
@@ -31,11 +35,13 @@ pub fn App.tab_w(a: App) -> f32 {
 }
 pub fn App.tabs_end(a: App) -> f32 { a.lead() + 64.0 + (a.tab_w() + 2.0) * a.tabs.len().to_f32() + 30.0 }
 
-pub fn App.panel_w(a: App) -> f32 { if a.page != .Edit || !a.settings.space.panel || a.alone { 0.0 } else { std.num.clamp(a.settings.space.panel_w.to_f32(), 300.0, 480.0) } }
-/// The library only opens in the editor when the video keeps enough room.
-pub fn App.has_side(a: App) -> bool { a.page == .Edit && a.settings.space.library && !a.alone && a.win_w - a.panel_w() - SIDE_W >= 420.0 }
+pub fn App.panel_w(a: App) -> f32 { if a.page != .Edit || !a.settings.space.panel || a.alone { 0.0 } else { std.num.clamp(a.settings.space.panel_w.to_f32(), 300.0, std.num.clamp(a.win_w - (if a.settings.space.side { SIDE_W } else { 0.0 }) - CENTER_MIN, 300.0, 480.0)) } }
+/// The least room the preview gets when both sides are open.
+const CENTER_MIN: f32 = 340.0
+/// The media panel is open unless the preview has the window to itself.
+pub fn App.has_side(a: App) -> bool { a.page == .Edit && a.settings.space.side && !a.alone && a.win_w - a.panel_w() - SIDE_W >= CENTER_MIN }
 pub fn App.center_w(a: App) -> f32 { std.num.max(a.win_w - a.panel_w() - (if a.has_side() { SIDE_W } else { 0.0 }), 120.0) }
-pub fn App.timeline_h(a: App) -> f32 { if a.alone { 0.0 } else { std.num.clamp(a.settings.space.timeline_h.to_f32(), 196.0, std.num.max(a.win_h * 0.55, 196.0)) } }
+pub fn App.timeline_h(a: App) -> f32 { if a.alone { 0.0 } else { std.num.clamp(a.settings.space.timeline_h.to_f32(), TIMELINE_MIN, std.num.max(a.win_h * 0.55, TIMELINE_MIN)) } }
 pub fn App.body_h(a: App) -> f32 { std.num.max(a.win_h - a.top_h() - a.timeline_h(), 160.0) }
 /// The space the preview can use.
 pub fn App.stage(a: App) -> (f32, f32) { (a.center_w(), a.body_h() - BAR_H - (if a.notice() { 48.0 } else { 0.0 })) }
@@ -59,19 +65,27 @@ pub struct Track { y: f32, h: f32 }
 @derive(Copy, Eq, Show)
 pub struct Tracks { ruler: Track, text: Track, fx: Track, video: Track, audio: Track, music: Track, h: f32 }
 
+/// The room between two tracks, with a line in the middle of it.
+pub const TRACK_GAP: f32 = 6.0
+/// The strip with a clip's name along the top of its card.
+pub const STRIP_H: f32 = 18.0
+
 pub fn App.tracks(a: App) -> Tracks {
     let h = std.num.max(a.timeline_h() - TOOLS_H - 8.0, 100.0)
-    let gap: f32 = 3.0
-    let rest = h - 22.0 - 24.0 - 20.0 - 20.0 - gap * 5.0
-    let video = std.f32.round(std.num.clamp(rest * 0.62, 30.0, 110.0))
+    let gap = TRACK_GAP
+    let (ruler, text, fx, music): (f32, f32, f32, f32) = (24.0, 24.0, 22.0, 22.0)
+    let rest = h - ruler - text - fx - music - gap * 5.0
+    let video = std.f32.round(std.num.clamp(rest * 0.64, 30.0, 130.0))
     let audio = std.f32.round(std.num.clamp(rest - video, 16.0, 80.0))
-    let y1 = 22.0 + gap
-    let y2 = y1 + 24.0 + gap
-    let y3 = y2 + 20.0 + gap
+    let y1 = ruler + gap
+    let y2 = y1 + text + gap
+    let y3 = y2 + fx + gap
     let y4 = y3 + video + gap
     let y5 = y4 + audio + gap
-    Tracks { ruler: Track { y: 0.0, h: 22.0 }, text: Track { y: y1, h: 24.0 }, fx: Track { y: y2, h: 20.0 }, video: Track { y: y3, h: video }, audio: Track { y: y4, h: audio }, music: Track { y: y5, h: 20.0 }, h: y5 + 20.0 }
+    Tracks { ruler: Track { y: 0.0, h: ruler }, text: Track { y: y1, h: text }, fx: Track { y: y2, h: fx }, video: Track { y: y3, h: video }, audio: Track { y: y4, h: audio }, music: Track { y: y5, h: music }, h: y5 + music }
 }
+/// How tall the name strip is: a short track gives all its room to the picture.
+pub fn App.strip_h(a: App) -> f32 { if a.tracks().video.h >= 48.0 { STRIP_H } else { 0.0 } }
 
 pub fn App.lane_w(a: App) -> f32 { std.num.max(a.win_w - NAMES_W - TAIL_W, 100.0) }
 pub fn App.fit_pps(a: App) -> f64 { a.lane_w().to_f64() / std.num.max(a.length, 0.5) }

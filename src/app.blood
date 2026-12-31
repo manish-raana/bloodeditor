@@ -31,6 +31,8 @@ pub enum Pick {
     Zoom { a: f64 }
     Title { a: f64 }
     Song
+    /// A storyboard's shot.
+    Shot { id: u64 }
 }
 
 @derive(Copy, Eq, Show)
@@ -57,6 +59,10 @@ pub enum Grab {
     Words { from: u64 }
     Panel { w: f64 }
     Height { h: f64 }
+    /// A shot being moved along the timeline, and one being made longer or shorter: its length then, the
+    /// timeline's zoom, and whether the timeline fitted the window.
+    Carry { id: u64, x: f32 }
+    Stretch { id: u64, secs: f64, pps: f64, fit: bool, x: f32 }
 }
 
 @derive(Eq, Show)
@@ -87,6 +93,12 @@ pub enum Do {
     Save
     SaveSettings
     Thumb { slot: u32, path: str }
+    /// The media panel: make a picture of a file, let go of ones that aren't needed, pick files to add,
+    /// and copy pictures into the storyboard's folder, numbered from `first`.
+    Picture { path: str }
+    DropPictures { images: Vec<ui.ImageId> }
+    PickMedia
+    AddPictures { files: Vec<str>, first: u64 }
     Forget { path: str }
     CloseClip
     /// Start the recorder, or listen for a request. Hanging up lets either finish; dropping doesn't.
@@ -94,6 +106,13 @@ pub enum Do {
     Talk
     HangUp { talk: bool }
     Drop { talk: bool }
+    /// Storyboards: write the shot list, make its folder, make its clip again, draw a picture.
+    Plot { ask: str }
+    StopPlot
+    NewBoard { list: ShotList, ask: str }
+    Board { shots: Vec<Shot> }
+    Paint { d: Drawing }
+    StopPainting
 }
 
 pub enum Msg {
@@ -125,11 +144,37 @@ pub enum Msg {
     Talk
     Told { talk: bool, t: Told }
     Speech { name: str }
+    // Storyboards.
+    Storyboard { on: bool }
+    Plotted { list: ShotList }
+    NotPlotted { why: str }
+    StopPlot
+    /// The clip has been made from these shots, and the pictures that are in the folder.
+    Built { shots: Vec<Shot> }
+    Have { files: Vec<str> }
+    /// Draws every picture that is missing.
+    Paint
+    StopPainting
+    Painted { path: str, ok: bool, why: str }
+    Line { change: ui.FieldChange }
+    Said
+    Glide { name: str }
+    Redraw
+    Reorder { on: bool }
     // The window.
     Sized { w: f32, h: f32 }
     Hover { on: bool }
     Open { menu: Menu }
     Library
+    Shelf { videos: bool }
+    AsList { on: bool }
+    /// A file's picture is ready to show.
+    Pictured { path: str, image: ui.ImageId }
+    Import
+    Added { files: Vec<str> }
+    TakeShot { id: u64 }
+    TakeSong
+    UsePicture { path: str }
     Panel
     Show { tab: Tab }
     PanelDrag { phase: Phase, dx: f32 }
@@ -245,6 +290,19 @@ pub struct App {
     /// The clip that is opening was just recorded, and "stop recording" was said this long before its
     /// end (0 when it wasn't).
     taped: Option<f64> = .None
+    /// The home screen's message describes a new video, and the one whose shots are being written.
+    boarding: bool = false
+    plotting: Option<str> = .None
+    /// The shots the open storyboard's clip was made from, the pictures there are, the ones being drawn,
+    /// and how many were asked for together.
+    built: Vec<Shot> = []
+    have: Vec<str> = []
+    painting: Vec<str> = []
+    painted: u64 = 0
+    /// The media panel's pictures.
+    shown: Vec<Shown> = []
+    /// What the selected shot says, being typed.
+    line: ui.TextField = ui.TextField {}
     /// While the microphone is on: what was in the message before. `ear` is set once it hears.
     talking: Option<str> = .None
     ear: bool = false
@@ -347,8 +405,9 @@ pub fn App.tab(a: App) -> Tab { match a.settings.space.tab { "transcript" => .Tr
 
 /// What a change to the open video is checked against, with what is selected.
 pub fn App.source(a: App, ask: str) -> Source {
-    let s = Source { words: a.session.heard(), env: a.env.clone(), dur: a.session.duration, faces: a.session.faces.clone() ?? [], timed: names_time(ask), shape: Plan {}.shape(a.session.width, a.session.height) }
+    let s = Source { words: a.session.heard(), env: a.env.clone(), dur: a.session.duration, faces: a.session.faces.clone() ?? [], timed: names_time(ask), shape: Plan {}.shape(a.session.width, a.session.height), art: a.last_art() }
     match a.pick {
+        .Shot { id } => { if shot_index(a.plan.shots, id) is .Some(i) { s.shot = .Some(id); s.stretch = .Some(shot_span(a.plan.shots, i)) } }
         .Caption { word } => { if a.line_with(word) is .Some(i) { s.picked = .Some((a.lines[i].word, a.lines[i].last)) } }
         .Words { from, to } => { s.picked = .Some((from, to)) }
         .Clips { spans } => { if spans.len() == 1 { s.stretch = .Some(spans[0]) } }
@@ -373,7 +432,7 @@ pub fn App.line_now(a: App) -> Option<u64> {
 
 // MARK: Showing a version
 
-priv fn same_job(x: Do, d: Do) -> bool { match x { .Load { at: _ } => d is .Load { at: _ }, .Seek { t: _ } => d is .Seek { t: _ }, .Timeline => d is .Timeline, .Save => d is .Save, .SaveSettings => d is .SaveSettings, _ => false } }
+priv fn same_job(x: Do, d: Do) -> bool { match x { .Load { at: _ } => d is .Load { at: _ }, .Seek { t: _ } => d is .Seek { t: _ }, .Timeline => d is .Timeline, .Save => d is .Save, .SaveSettings => d is .SaveSettings, .Board { shots: _ } => d is .Board { shots: _ }, _ => false } }
 
 /// Puts work on the list. Only the newest of these matters, so older ones are dropped.
 fn App.job(mut a: App, move d: Do) {
@@ -385,20 +444,33 @@ fn App.job(mut a: App, move d: Do) {
 
 /// Works out what is shown again and loads it, at the same moment of the clip.
 fn App.refresh(mut a: App) {
+    // Which shot is showing, so a change to the shots before it doesn't move the playhead off it.
+    let old = a.plan.shots.clone()
+    let here = to_source(a.segs, a.time)
     let p = if a.compare is .Some(v) { a.session.versions[v].plan.clone() } else if a.live is .Some(l) { l.clone() } else { a.session.plan() }
-    let source = to_source(a.segs, a.time)
+    let source = if p.shots == old { here } else { shot_moment(old, p.shots, here) }
+    a.fit_words(p)
     if a.segs.is_empty() || !same_cuts(p, a.plan) { a.segs = segments(p, a.session.heard(), a.env, a.session.duration) }
     let fixed = p.fixes != a.plan.fixes
     a.plan = move p
-    a.pieces = clips(a.segs, a.plan.splits)
+    a.pieces = clips(a.segs, a.plan.seams())
     a.gaps = gaps(a.segs, a.session.duration)
     a.length = total(a.segs)
     a.lines = lines_of(cues(a.plan, a.session.heard(), a.segs))
     a.time = std.num.min(to_out(a.segs, source), a.length)
+    if a.plan.shots != old { if a.shot_now() is .Some(i) { a.line.set(a.plan.shots[i].say.clone()) } }
     if fixed { a.rewrap() }
     a.loose = a.count_loose()
-    a.job(.Load { at: a.time })
+    // A storyboard's clip is made from its shots first, but not while they are being dragged.
+    if a.plan.shots == a.built { a.job(.Load { at: a.time }) } else if a.live is .None { a.job(.Board { shots: a.plan.shots.clone() }) }
     a.job(.Timeline)
+}
+
+/// A storyboard's words and length are its plan's.
+fn App.fit_words(mut a: App, p: Plan) {
+    if p.shots.is_empty() { return }
+    a.session.words = .Some(board_words(p.shots))
+    a.session.duration = board_time(p.shots)
 }
 
 priv fn App.count_loose(a: App) -> Loose {
@@ -435,15 +507,21 @@ fn App.commit(mut a: App, move p: Plan) -> Option<Card> {
     a.line_y = .None
     a.snap_at = .None
     let old = a.session.plan()
+    if !p.shots.is_empty() { p.uncut() }
     if p == old { a.refresh(); return .None }
+    a.fit_words(p)
     if total(segments(p, a.session.heard(), a.env, a.session.duration)) < 0.2 {
         a.trouble = .Some("That would leave no video, so nothing was cut.")
         a.refresh()
         return .None
     }
     let card = changed(old, p, a.source(""))
+    // A shot that got a new picture is drawn at once, if this storyboard has been drawn before.
+    let draw = !p.shots.is_empty() && a.is_drawn(old.scene.sheet)
+    let new = [s.art.clone() for s in p.shots if !old.shots.any({ o => o.art == s.art })]
     let _ = a.session.add(move p, if card is .Some(c) { c.title.clone() } else { "Edited" })
     a.settled()
+    if draw && !new.is_empty() { a.paint(new) }
     card
 }
 
@@ -468,6 +546,7 @@ priv fn App.keep_pick(mut a: App) {
         .Cut { a: from, b } => !a.gaps.any({ g => g.a < b && g.b > from })
         .Clips { spans } => !spans.any({ s => a.pieces.any({ c => c.a < s.b - 0.01 && c.b > s.a + 0.01 }) })
         .Song => a.plan.music is .None
+        .Shot { id } => shot_index(a.plan.shots, id) is .None
         _ => false
     }
     if gone { a.pick = .None; a.typing = false }
@@ -529,6 +608,7 @@ priv fn at_path(parts: [str]) -> ui.Id {
     id
 }
 pub fn draft_id() -> ui.Id { at_path(["app", "shell", "home", "page", "message", "words", "ask"]) }
+pub fn line_id() -> ui.Id { at_path(["app", "shell", "work", "upper", "panel", "properties", "scroll", "line"]) }
 pub fn field_id() -> ui.Id { at_path(["app", "shell", "work", "upper", "panel", "assistant", "composer", "box", "words", "ask"]) }
 pub fn typed_id() -> ui.Id { at_path(["app", "shell", "work", "upper", "center", "stage", "mid", "frame", "typing-over", "typing", "text"]) }
 pub fn name_id() -> ui.Id { at_path(["app", "menus", "line", "history", "rows", "naming", "name"]) }
@@ -539,7 +619,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let said = a.session.chat.len()
     let was_typing = a.typing
     let was_naming = a.naming
-    let caret = match msg { .NewVideo | .Focus | .Point => true, .Caret { at: _ } => true, .Chosen { path: _ } => a.page == .Home, .Suggest { text: _ } => true, _ => false }
+    let caret = match msg { .NewVideo | .Focus | .Point => true, .Caret { at: _ } => true, .Chosen { path: _ } => a.page == .Home, .Suggest { text: _ } => true, .Storyboard { on: _ } => true, _ => false }
     step(mut a, move msg)
     if caret { if a.page == .Home { cmds.focus(draft_id()) } else if a.tab() == .Assistant { cmds.focus(field_id()) } }
     if a.typing && !was_typing { cmds.focus(typed_id()) }
@@ -551,7 +631,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 priv fn is_quiet(m: Msg) -> bool {
     match m {
         .Tick | .Clock { t: _, playing: _, length: _ } | .Sized { w: _, h: _ } | .Hover { on: _ } | .Open { menu: _ } | .Heard { words: _ } | .Faces { faces: _ } | .Step { what: _ } | .Answered { answer: _ } | .ExportMoved { state: _ }
-            | .Told { talk: _, t: _ } | .Peek { version: _ } | .Rename { version: _ } | .Naming { change: _ } | .Named | .Copy { version: _ } | .GoTo { version: _ } | .Escape | .LaneWheel { dx: _, dy: _, x: _, zoom: _ } | .ReadWheel { dy: _ } | .Settle => true
+            | .Told { talk: _, t: _ } | .Built { shots: _ } | .Have { files: _ } | .Painted { path: _, ok: _, why: _ } | .Peek { version: _ } | .Rename { version: _ } | .Naming { change: _ } | .Named | .Copy { version: _ } | .GoTo { version: _ } | .Escape | .LaneWheel { dx: _, dy: _, x: _, zoom: _ } | .ReadWheel { dy: _ } | .Settle => true
         .Lane { phase, x: _, y: _, add: _ } => !(phase is .Down { clicks: _ })
         .Touch { phase, x: _, y: _, w: _, h: _, free: _ } => !(phase is .Down { clicks: _ })
         .Read { phase, x: _, y: _, add: _ } => !(phase is .Down { clicks: _ })
@@ -572,7 +652,12 @@ pub fn step(mut a: App, move msg: Msg) {
         .Chosen { path } => {
             if a.taping != .No { a.trouble = .Some("Stop recording first, then open a video."); return }
             if is_song(path) { step(mut a, .Song { path }); return }
-            if a.page == .Home { a.attached = .Some(path.clone()); a.trouble = .None; a.todo.push(.Thumb { slot: ATTACHED_SLOT, path }) } else { step(mut a, .OpenClip { path }) }
+            if is_picture(path) {
+                if a.page == .Edit && !a.plan.shots.is_empty() { step(mut a, .Added { files: [path] }) } else { a.trouble = .Some("Pictures go into a storyboard. Open one first, then drop the picture on it.") }
+                return
+            }
+            if a.page == .Home && is_board(path) { step(mut a, .OpenClip { path }); return }
+            if a.page == .Home { a.boarding = false; a.attached = .Some(path.clone()); a.trouble = .None; a.todo.push(.Thumb { slot: ATTACHED_SLOT, path }) } else { step(mut a, .OpenClip { path }) }
         }
         .Song { path } => {
             if a.page == .Home || !a.can_edit() { a.trouble = .Some("Open a video first, then add music to it."); return }
@@ -585,7 +670,8 @@ pub fn step(mut a: App, move msg: Msg) {
         .Suggest { text } => { if a.page == .Home { a.draft.set(text) } else { a.field.set(text) } }
         .Find { change } => { let _ = a.find.apply_change(change) }
         .Begin => {
-            if a.stage == .Opening { return }
+            if a.stage == .Opening || a.plotting is .Some(_) { return }
+            if a.boarding { plot(mut a); return }
             let .Some(path) = a.attached.clone() else { a.todo.push(.PickClip); return }
             let text = a.draft.value.trim().clone()
             step(mut a, .OpenClip { path })
@@ -628,6 +714,8 @@ pub fn step(mut a: App, move msg: Msg) {
             a.hush()
             a.taped = .None
             a.first = .None
+            // Its answer would open over this video.
+            step(mut a, .StopPlot)
             a.opening = .Some(path.clone())
             a.stage = .Opening
             a.trouble = .None
@@ -645,6 +733,12 @@ pub fn step(mut a: App, move msg: Msg) {
             a.field.set("")
             carry_draft(mut a)
             a.session = move session
+            a.built = []
+            a.have = []
+            let old = std.mem.take(mut a.shown)
+            if !old.is_empty() { a.todo.push(.DropPictures { images: [s.image for s in old] }) }
+            if a.session.plan().shots.is_empty() { a.todo.push(.Picture { path: a.session.path.clone() }) }
+            a.line.set("")
             if !a.tabs.contains(a.session.path) { a.tabs.push(a.session.path.clone()) }
             a.env = move env
             a.fps = if fps > 1.0 { fps } else { 30.0 }
@@ -666,7 +760,7 @@ pub fn step(mut a: App, move msg: Msg) {
             a.time = 0.0
             a.reopen()
             a.time = 0.0
-            a.job(.Load { at: 0.0 })
+            if a.session.plan().shots.is_empty() { a.job(.Load { at: 0.0 }) }
             a.shelve()
             if a.session.words is .None { a.listening = true; a.step = "Listening to your video"; a.todo.push(.Listen) }
             if a.session.faces is .None { a.todo.push(.FindFaces) }
@@ -713,11 +807,35 @@ pub fn step(mut a: App, move msg: Msg) {
             a.todo.push(.Talk)
         }
         .Told { talk, t } => if talk { talked(mut a, t) } else { taped(mut a, t) }
+        .Storyboard { on } => { a.boarding = on; if on { a.attached = .None }; a.trouble = .None }
+        .Plotted { list } => {
+            let .Some(ask) = std.mem.take(mut a.plotting) else { return }
+            a.boarding = false
+            a.draft.set("")
+            a.todo.push(.NewBoard { list, ask })
+        }
+        .NotPlotted { why } => { if a.plotting is .Some(_) { a.plotting = .None; a.trouble = .Some(why) } }
+        .StopPlot => { if a.plotting is .Some(_) { a.plotting = .None; a.todo.push(.StopPlot) } }
+        .Have { files } => { for f in files { if a.shown(f) is .None { a.todo.push(.Picture { path: f.clone() }) } }; a.have = move files }
+        .Built { shots } => {
+            a.built = move shots
+            if a.plan.shots == a.built { a.job(.Load { at: a.time }); a.job(.Timeline) }
+        }
+        .Paint => { if a.can_edit() && !a.plan.shots.is_empty() { a.paint([s.art.clone() for s in a.session.plan().shots]) } }
+        .StopPainting => { a.painting = []; a.painted = 0; a.todo.push(.StopPainting) }
+        .Painted { path, ok, why } => painted(mut a, path, ok, why)
+        .Line { change } => { let _ = a.line.apply_change(change) }
+        .Said => say_line(mut a)
+        .Glide { name } => a.reshoot(Op { op: "shot_glide", name: .Some(name) })
+        .Redraw => a.reshoot(Op { op: "shot_redraw" })
+        .Reorder { on } => { if a.shot_now() is .Some(i) { a.reshoot(Op { op: "shot_move", to: .Some(if on { i + 2 } else { std.num.max(i, 1) }) }) } }
         .Speech { name } => { a.settings.speech = name; a.job(.SaveSettings) }
 
         .Sized { w, h } => {
+            let was = a.panel_w()
             a.win_w = w
             a.win_h = h
+            if a.panel_w() != was { a.rewrap() }
             if !a.full { a.settings.space.win_w = w.to_f64(); a.settings.space.win_h = h.to_f64() }
             a.keep_space()
         }
@@ -727,7 +845,19 @@ pub fn step(mut a: App, move msg: Msg) {
             a.naming = .None
             if a.menu == .History { a.list_changes() } else if a.compare is .Some(_) { a.compare = .None; a.refresh() }
         }
-        .Library => { if a.page == .Home { return }; a.settings.space.library = !a.settings.space.library; a.keep_space() }
+        .Library => { if a.page == .Home { return }; a.settings.space.side = !a.settings.space.side; a.rewrap(); a.keep_space() }
+        .Shelf { videos } => { a.settings.space.videos = videos; a.keep_space() }
+        .AsList { on } => { a.settings.space.list = on; a.keep_space() }
+        .Pictured { path, image } => { if a.wants(path) && a.shown(path) is .None { a.shown.push(Shown { path, image }) } else { a.todo.push(.DropPictures { images: [image] }) } }
+        .Import => { if a.can_edit() && !a.plan.shots.is_empty() { a.todo.push(.PickMedia) } }
+        .Added { files } => {
+            let art: Vec<str> = []
+            for f in files { if is_picture(f) { art.push(f.clone()) } else if is_song(f) { step(mut a, .Song { path: f.clone() }) } }
+            if !art.is_empty() && !a.plan.shots.is_empty() { a.todo.push(.AddPictures { files: move art, first: a.last_art() + 1 }) }
+        }
+        .TakeShot { id } => { if shot_index(a.plan.shots, id) is .Some(i) { a.stop_playing(); a.take_shot(id); a.seek(shot_starts(a.plan.shots)[i]) } }
+        .TakeSong => { if a.plan.music is .Some(_) { a.pick = .Song } }
+        .UsePicture { path } => a.use_picture(path)
         .Panel => { a.settings.space.panel = !a.settings.space.panel; a.keep_space() }
         .Show { tab } => {
             a.settings.space.tab = match tab { .Assistant => "assistant", .Transcript => "transcript", .Properties => "properties" }
@@ -741,7 +871,7 @@ pub fn step(mut a: App, move msg: Msg) {
         }
         .HeightDrag { phase, dy } => match phase {
             .Down { clicks: _ } => { a.grab = .Height { h: a.timeline_h().to_f64() } }
-            .Move => { if a.grab is .Height { h } { a.settings.space.timeline_h = std.num.clamp(h - dy.to_f64(), 196.0, std.num.max(a.win_h.to_f64() * 0.55, 196.0)); a.job(.Timeline) } }
+            .Move => { if a.grab is .Height { h } { a.settings.space.timeline_h = std.num.clamp(h - dy.to_f64(), TIMELINE_MIN.to_f64(), std.num.max(a.win_h.to_f64() * 0.55, TIMELINE_MIN.to_f64())); a.job(.Timeline) } }
             _ => { a.grab = .None; a.keep_space() }
         }
         .Alone { on } => { a.alone = on; a.job(.Timeline) }
@@ -926,6 +1056,7 @@ pub fn step(mut a: App, move msg: Msg) {
         .Export => {
             if a.stage != .Ready || a.is_busy() || a.out_path.is_empty() { return }
             if a.live is .Some(_) || a.compare is .Some(_) { a.live = .None; a.compare = .None; a.refresh() }
+            if a.plan.shots != a.built { a.trouble = .Some("The storyboard is still being put together. Try again in a moment."); return }
             a.saving = .Running { done: 0.0 }
             a.trouble = .None
             a.todo.push(.Export { path: a.out_path.clone() })
@@ -945,6 +1076,94 @@ pub fn is_song(path: str) -> bool {
     let p = lower(path)
     for e in [".mp3", ".m4a", ".wav", ".aif", ".aiff", ".aac", ".flac", ".caf"] { if p.ends_with(e) { return true } }
     false
+}
+
+// MARK: Storyboards
+
+/// Asks for the shots of the video the home screen's message describes.
+priv fn plot(mut a: App) {
+    let ask = a.draft.value.trim().clone()
+    if ask.is_empty() { a.trouble = .Some("Say what the video is about first."); return }
+    if a.taping != .No || a.is_busy() { a.trouble = .Some("Wait for the current job to finish first."); return }
+    a.hush()
+    a.trouble = .None
+    a.plotting = .Some(ask.clone())
+    a.todo.push(.Plot { ask })
+}
+
+/// The same moment of the same shot after the shots changed. One that is gone gives the next one's start.
+fn shot_moment(old: [Shot], new: [Shot], t: f64) -> f64 {
+    if new.len == 0 { return t }
+    let .Some(i) = shot_at(old, t) else { return t }
+    let starts = shot_starts(new)
+    if shot_index(new, old[i].id) is .Some(j) { return starts[j] + std.num.min(t - shot_starts(old)[i], new[j].secs - 0.05) }
+    if i < new.len { starts[i] } else { starts[new.len - 1] }
+}
+
+pub fn App.is_drawn(a: App, art: str) -> bool { let p = a.session.art_path(art); a.have.any({ x => x == p }) }
+pub fn App.is_painting(a: App, art: str) -> bool { let p = a.session.art_path(art); a.painting.any({ x => x == p }) }
+/// How many pictures of the open storyboard are neither there nor being drawn.
+pub fn App.undrawn(a: App) -> u64 {
+    let n: u64 = 0
+    for s in a.plan.shots { if !a.is_drawn(s.art) && !a.is_painting(s.art) { n += 1 } }
+    n
+}
+
+/// Has the pictures called `arts` drawn, and before them the one they all go by.
+fn App.paint(mut a: App, arts: [str]) {
+    let p = a.session.plan()
+    let list: Vec<Drawing> = []
+    for i in 0..p.shots.len() { let s = p.shots[i]; if arts.any({ x => x == s.art }) && !a.is_drawn(s.art) && !a.is_painting(s.art) { list.push(shot_drawing(a.session, i, a.have)) } }
+    if list.is_empty() { return }
+    if !a.is_drawn(p.scene.sheet) && !a.is_painting(p.scene.sheet) { let all: Vec<Drawing> = [sheet_drawing(a.session)]; for d in list { all.push(d.clone()) }; list = move all }
+    a.trouble = .None
+    for d in list { a.painting.push(d.path.clone()); a.painted += 1; a.todo.push(.Paint { d: d.clone() }) }
+}
+
+/// A picture is there, or it couldn't be drawn.
+priv fn painted(mut a: App, path: str, ok: bool, why: str) {
+    let asked = a.painting.contains(path)
+    a.painting = [x.clone() for x in a.painting if x != path]
+    if !why.is_empty() { a.trouble = .Some(why.clone()) }
+    let here = folder(path) == folder(a.session.path)
+    if ok && here && !a.have.contains(path) {
+        a.have.push(path.clone())
+        a.todo.push(.Picture { path: path.clone() })
+        let p = a.session.plan()
+        if p.shots.any({ s => a.session.art_path(s.art) == path }) {
+            if a.live is .None && a.compare is .None { a.job(.Board { shots: a.plan.shots.clone() }) } else { a.built = [] }
+            // The first picture stands for the video in the lists.
+            for it in a.library { if it.path == a.session.path && it.slot > 0u32 { a.todo.push(.Thumb { slot: it.slot, path: it.path.clone() }) } }
+        }
+    }
+    if a.painting.is_empty() {
+        if asked && ok && here && a.painted > 2 && a.undrawn() == 0 { a.session.say(false, "The pictures are in. Play it through, then select a shot and say what should be different, like “make it a close-up”. Only that shot is drawn again.", .None); a.job(.Save) }
+        a.painted = 0
+    }
+}
+
+/// The selected shot's place in the list.
+pub fn App.shot_now(a: App) -> Option<u64> { if a.pick is .Shot { id } { shot_index(a.plan.shots, id) } else { .None } }
+
+/// Makes one change to the selected shot.
+fn App.reshoot(mut a: App, o: Op) {
+    let .Some(i) = a.shot_now() else { return }
+    if !a.can_edit() { return }
+    let (p, bad) = applied(a.session.plan(), [Op { shot: .Some(i + 1), ..o.clone() }], a.source(""))
+    if !bad.is_empty() { a.trouble = .Some("That didn't work: ${bad[0]}."); return }
+    let _ = a.commit(move p)
+}
+
+/// Whether the selected shot's line has been typed in and not kept yet.
+pub fn App.line_changed(a: App) -> bool { if a.shot_now() is .Some(i) { a.tab() == .Properties && a.settings.space.panel && a.line.value.trim() != a.plan.shots[i].say } else { false } }
+priv fn say_line(mut a: App) { if a.line_changed() { a.reshoot(Op { op: "shot_line", text: .Some(a.line.value.trim().clone()) }) } }
+
+/// Selects a shot, keeping what was typed for the last one.
+fn App.take_shot(mut a: App, id: u64) {
+    if a.pick == (Pick.Shot { id }) { return }
+    say_line(mut a)
+    a.pick = .Shot { id }
+    if a.shot_now() is .Some(i) { a.line.set(a.plan.shots[i].say.clone()) }
 }
 
 // MARK: Recording and the microphone

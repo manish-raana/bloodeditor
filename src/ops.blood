@@ -49,6 +49,9 @@ pub struct Op {
     volume: Option<f64> = .None
     /// For a list: the word each item is said at.
     at: Option<Vec<u64>> = .None
+    /// For a storyboard: the shot's number (its id once `by_id` has seen it), and what a new one says.
+    shot: Option<u64> = .None
+    line: Option<str> = .None
 }
 
 @derive(std.Json, Eq, Show)
@@ -69,9 +72,13 @@ pub struct Source {
     stretch: Option<Span> = .None
     /// The selected title, by when it starts in the clip.
     title: Option<f64> = .None
+    /// The selected storyboard shot's id.
+    shot: Option<u64> = .None
     timed: bool = false
     /// The clip's width over its height.
     shape: f64 = 0.5625
+    /// The highest number a storyboard picture has in any version.
+    art: u64 = 0
 }
 
 /// The pauses the assistant may name, longest-lasting first in time order.
@@ -200,6 +207,13 @@ pub fn usual_face(faces: [Face]) -> (f64, f64) {
 /// Applies one change to `p`, or fails; the caller keeps the old plan then.
 pub fn apply(mut p: Plan, o: Op, src: Source) fails { BadOp } {
     let count = src.words.len()
+    if is_shot_op(o.op) { apply_shot(mut p, o, src.art)?; return }
+    if !p.shots.is_empty() { match o.op {
+        // A storyboard has no recording to cut; words come out of what a shot says.
+        "remove_words" => { let (a, b) = word_range(o, count)?; p.unsay(a, b); return }
+        "keep_words" | "keep_only" | "remove_fillers" | "remove_repeats" | "silence" | "cut" | "restore" | "spoken" => fail BadOp { why: "a storyboard isn't cut like a recording. Make a shot shorter, or remove it" }
+        _ => {}
+    } }
     match o.op {
         "remove_words" => { let (a, b) = word_range(o, count)?; p.holds = minus(p.holds, [Span { a: src.words[a].s, b: src.words[b].e }]); p.remove_words(a, b) }
         "keep_words" => {
@@ -385,7 +399,10 @@ priv fn opening(p: Plan, src: Source, long: f64) -> Span {
 pub fn applied(p: Plan, ops: [Op], src: Source) -> (Plan, Vec<str>) {
     let next = p.clone()
     let bad: Vec<str> = []
-    for o in ops {
+    // Changes to the shots come last: the others' word numbers are from before them.
+    let first = [o.clone() for o in ops if !is_shot_op(o.op)]
+    for o in by_id([o.clone() for o in ops if is_shot_op(o.op)], p) { first.push(o.clone()) }
+    for o in first {
         let trial = next.clone()
         try { apply(mut trial, o, src)?; next = move trial } catch { BadOp { why } => bad.push(why) }
     }

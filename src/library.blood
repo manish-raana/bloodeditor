@@ -84,11 +84,14 @@ pub fn short_clock(t: f64) -> str {
 /// How the window was left: which parts are open and how big they are.
 @derive(std.Json, Eq, Show)
 pub struct Space {
-    library: bool = false
+    /// The media panel: whether it is open, shows the other videos, and is a list instead of cards.
+    side: bool = true
+    videos: bool = false
+    list: bool = false
     panel: bool = true
     tab: str = "assistant"
     panel_w: f64 = 344.0
-    timeline_h: f64 = 248.0
+    timeline_h: f64 = 300.0
     guides: bool = false
     /// Half-size preview, for slower Macs and big clips.
     half: bool = false
@@ -115,7 +118,10 @@ pub fn effort_label(e: str) -> str { if e == "high" { "Careful" } else if e == "
 
 pub fn saved_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
     let text = try { std.sys.Fs.read_text("${data_dir()}/settings.json")? } catch { _ => return Settings {} }
-    try { std.json.decode<Settings>(text)? } catch { _ => Settings {} }
+    let s = try { std.json.decode<Settings>(text)? } catch { _ => return Settings {} }
+    // The old starting height is too low for clip cards; one the user chose is kept.
+    if s.space.timeline_h == 248.0 { s.space.timeline_h = Space {}.timeline_h }
+    s
 }
 
 pub fn Settings.save(s: Settings) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {

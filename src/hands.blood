@@ -11,6 +11,7 @@ pub enum Prop {
     Volume, SongVolume, SoundsVolume, Noise
     ZoomScale, ZoomX, ZoomY
     FrameX, FrameY
+    ShotSecs
 }
 
 @derive(Copy, Eq, Show)
@@ -46,19 +47,19 @@ pub fn prop_range(p: Prop) -> (f64, f64, f64) {
         .Size => (0.025, 0.2, 1.0 / 1080.0), .X | .Y => (0.05, 0.95, 0.01), .Outline => (0.0, 0.4, 0.01), .Shadow | .Back => (0.0, 1.0, 0.01)
         .Leading => (0.8, 2.0, 0.01), .Spacing => (-0.05, 0.3, 0.01), .PerLine => (1.0, 12.0, 1.0), .Lines => (1.0, 4.0, 1.0), .Weight => (100.0, 900.0, 100.0)
         .Pause => (0.15, 2.0, 0.05), .Before | .After => (0.0, 0.5, 0.01), .Threshold => (0.05, 0.7, 0.01)
-        .Volume => (0.0, 2.0, 0.01), .SongVolume | .SoundsVolume | .Noise => (0.0, 1.0, 0.01), .ZoomScale => (1.05, 3.0, 0.01), .ZoomX | .ZoomY | .FrameX | .FrameY => (0.0, 1.0, 0.01)
+        .Volume => (0.0, 2.0, 0.01), .SongVolume | .SoundsVolume | .Noise => (0.0, 1.0, 0.01), .ZoomScale => (1.05, 3.0, 0.01), .ZoomX | .ZoomY | .FrameX | .FrameY => (0.0, 1.0, 0.01), .ShotSecs => (SHORTEST_SHOT, LONGEST_SHOT, 0.1)
     }
 }
 pub fn prop_name(p: Prop) -> str {
     match p {
         .Size => "Size", .X => "Across", .Y => "Down", .Outline => "Outline", .Shadow => "Shadow", .Back => "Background", .Leading => "Line spacing", .Spacing => "Letter spacing", .PerLine => "Words per caption"
         .Lines => "Most lines", .Weight => "Weight", .Pause => "Longest pause kept", .Before => "Quiet before speech", .After => "Quiet after speech", .Threshold => "Counts as silence below"
-        .Volume => "Volume", .SongVolume | .SoundsVolume => "Volume", .Noise => "Strength", .ZoomScale => "Zoom", .ZoomX => "Across", .ZoomY => "Down", .FrameX => "Across", .FrameY => "Down"
+        .Volume => "Volume", .SongVolume | .SoundsVolume => "Volume", .Noise => "Strength", .ZoomScale => "Zoom", .ZoomX => "Across", .ZoomY => "Down", .FrameX => "Across", .FrameY => "Down", .ShotSecs => "Length"
     }
 }
 pub fn prop_text(p: Prop, v: f64) -> str {
     match p {
-        .Size => "${points(v)}", .PerLine | .Lines | .Weight => "${(v + 0.5).to_u64()}", .Pause | .Before | .After => "${secs(v)} s"
+        .Size => "${points(v)}", .PerLine | .Lines | .Weight => "${(v + 0.5).to_u64()}", .Pause | .Before | .After => "${secs(v)} s", .ShotSecs => tenths(v)
         .Spacing => if v < 0.0 { "-${percent(-v)}" } else { percent(v) }
         _ => percent(v)
     }
@@ -87,7 +88,7 @@ pub fn App.value(a: App, p: Prop) -> f64 {
         .Pause => a.plan.max_pause, .Before => a.plan.pad_before, .After => a.plan.pad_after, .Threshold => a.plan.threshold
         .Volume => a.plan.volume, .SongVolume => if a.plan.music is .Some(m) { m.volume } else { 0.0 }, .SoundsVolume => a.plan.sounds, .Noise => a.plan.noise ?? 1.0
         .ZoomScale => if a.zoom_picked() is .Some(z) { z.scale } else { 1.0 }, .ZoomX => if a.zoom_picked() is .Some(z) { z.x } else { 0.5 }, .ZoomY => if a.zoom_picked() is .Some(z) { z.y } else { 0.5 }
-        .FrameX => a.plan.frame_x, .FrameY => a.plan.frame_y
+        .FrameX => a.plan.frame_x, .FrameY => a.plan.frame_y, .ShotSecs => if a.shot_now() is .Some(i) { a.plan.shots[i].secs } else { 0.0 }
     }
 }
 
@@ -127,6 +128,7 @@ pub fn App.with(a: App, c: Change) -> Plan {
             .SongVolume => { if p.music is .Some(m) { p.music = .Some(Music { volume: v, muted: false, ..m.clone() }) }; return p }
             .SoundsVolume => { p.sounds = v; p.sounds_off = false; return p }
             .Noise => { p.noise = .Some(v); p.voice_only = true; return p }
+            .ShotSecs => { if a.pick is .Shot { id } { p.time_shot(id, v) }; return p }
             .FrameX => { p.frame_x = v; return p }, .FrameY => { p.frame_y = v; return p }
             .ZoomScale | .ZoomX | .ZoomY => {
                 if a.pick is .Zoom { a: at } { p.zooms = [if z.a == at { match prop { .ZoomScale => Zoom { scale: v, ..z }, .ZoomX => Zoom { x: v, ..z }, _ => Zoom { y: v, ..z } } } else { z } for z in p.zooms] }
@@ -228,7 +230,7 @@ pub fn App.in_view(a: App, r: Area) -> Area { Area { x: (r.x - a.mid_x) * a.scal
 priv fn piece_span(c: Piece) -> Span { Span { a: c.a, b: c.b } }
 
 pub fn App.is_picked(a: App, c: Piece) -> bool {
-    match a.pick { .Clips { spans } => spans.any({ s => s.a < c.b - 0.01 && s.b > c.a + 0.01 }), _ => false }
+    match a.pick { .Shot { id } => a.shot_of(c) == .Some(id), .Clips { spans } => spans.any({ s => s.a < c.b - 0.01 && s.b > c.a + 0.01 }), _ => false }
 }
 
 fn lane(mut a: App, phase: Phase, x: f32, y: f32, add: bool) {
@@ -237,7 +239,9 @@ fn lane(mut a: App, phase: Phase, x: f32, y: f32, add: bool) {
         .Down { clicks } => {
             a.stop_playing()
             if a.typing { typed(mut a) }
+            if a.line_changed() { step(mut a, .Said) }
             let h = a.hit(x, y)
+            if !a.plan.shots.is_empty() { if hold_shot(mut a, h, x) { return } }
             match h {
                 .Ruler => {
                     a.grab = .Scrub
@@ -287,17 +291,75 @@ fn lane(mut a: App, phase: Phase, x: f32, y: f32, add: bool) {
         .Move => match a.grab.clone() {
             .Scrub => { a.seek(a.on_frame(a.t_of(x))) }
             .Press { x: from } => { if x - from > 3.0 || from - x > 3.0 { a.grab = .Scrub } }
+            .Carry { id, x: from } => { if a.live is .Some(_) || x - from > 4.0 || from - x > 4.0 { carry(mut a, id, x) } }
+            .Stretch { id, secs, pps, fit: _, x: from } => {
+                let p = a.session.plan()
+                p.time_shot(id, secs + (x - from).to_f64() / pps)
+                a.live = .Some(move p)
+                a.refresh()
+            }
             .Edge { c, left, lo, hi, x: from } => trim(mut a, c, left, lo, hi, (x - from).to_f64() / a.pps())
             .Fx { title, key, part, a: t0, b: t1, x: from } => move_fx(mut a, title, key, part, t0, t1, (x - from).to_f64() / a.pps())
             _ => { a.over = a.hit(x, y); a.over_x = x; a.over_y = y }
         }
-        .Up => { a.grab = .None; if a.live is .Some(p) { let _ = a.commit(p.clone()) } }
-        .Cancel => { a.grab = .None; a.snap_at = .None; if a.live is .Some(_) { a.live = .None; a.refresh() } }
+        .Up => { a.let_go(); if a.live is .Some(p) { let _ = a.commit(p.clone()) } }
+        .Cancel => { a.let_go(); a.snap_at = .None; if a.live is .Some(_) { a.live = .None; a.refresh() } }
         .Leave => { a.over = .None }
     }
 }
 
 priv fn part_of(h: Hit) -> u64 { match h { .TitleEdge { i: _, left } => if left { 1 } else { 2 }, .ZoomEdge { i: _, left } => if left { 1 } else { 2 }, _ => 0 } }
+
+/// The shot a clip on the timeline is.
+pub fn App.shot_of(a: App, c: Piece) -> Option<u64> { if shot_at(a.plan.shots, c.a + 0.01) is .Some(i) { .Some(a.plan.shots[i].id) } else { .None } }
+
+/// A press on a storyboard's shot or its edge. An edge makes the shot on its left longer or shorter.
+priv fn hold_shot(mut a: App, h: Hit, x: f32) -> bool {
+    match h {
+        .Clip { i } | .Edge { i, left: _ } => {
+            let left = h == .Edge { i, left: true }
+            if (h is .Clip { i: _ }) || (left && i == 0) {
+                let .Some(id) = a.shot_of(a.pieces[i]) else { return false }
+                a.take_shot(id)
+                a.seek(a.on_frame(a.t_of(x)))
+                a.grab = if a.can_edit() { .Carry { id, x } } else { .None }
+                return true
+            }
+            if !a.can_edit() { return true }
+            let .Some(id) = a.shot_of(a.pieces[if left { i - 1 } else { i }]) else { return false }
+            a.take_shot(id)
+            let pps = a.pps()
+            let fit = a.zoom == 0.0
+            // The scale is held, or the edge would run away from the pointer as the video grows.
+            if fit { a.zoom = pps }
+            a.grab = .Stretch { id, secs: a.value(.ShotSecs), pps, fit, x }
+            true
+        }
+        _ => false
+    }
+}
+
+/// Moves a shot to where the pointer is among the others.
+priv fn carry(mut a: App, id: u64, x: f32) {
+    let shots = a.session.plan().shots
+    let t = a.t_of(x)
+    let rest = [s.clone() for s in shots if s.id != id]
+    let to: u64 = 0
+    let at: f64 = 0.0
+    let .Some(i) = shot_index(shots, id) else { return }
+    let one = shots[i].clone()
+    // It goes behind every shot whose middle the pointer has passed.
+    for s in rest { if t > at + s.secs / 2.0 + (if to >= i { one.secs } else { 0.0 }) { to += 1 }; at += s.secs }
+    let p = a.session.plan()
+    p.retake(with_shot(rest, to, one))
+    a.live = .Some(move p)
+    a.refresh()
+}
+
+fn App.let_go(mut a: App) {
+    if a.grab is .Stretch { id: _, secs: _, pps: _, fit, x: _ } { if fit { a.zoom = 0.0; a.scroll = 0.0 } }
+    a.grab = .None
+}
 
 /// Moves a clip's edge by `d` seconds: inwards cuts, outwards brings back what was cut there.
 priv fn trim(mut a: App, c: Piece, left: bool, lo: f64, hi: f64, d: f64) {
@@ -369,11 +431,12 @@ fn delete(mut a: App) {
     match a.pick {
         .None | .Cut { a: _, b: _ } => return
         .Caption { word } => { if a.line_with(word) is .Some(i) { for w in a.lines[i].word..=a.lines[i].last { if !p.is_removed(w) { p.fix(words, w, "") } } } }
-        .Words { from, to } => { p.holds = minus(p.holds, [Span { a: words[from].s, b: words[to].e }]); p.remove_words(from, to) }
+        .Words { from, to } => { if !p.shots.is_empty() { p.unsay(from, to); a.pick = .None; let _ = a.commit(move p); return }; p.holds = minus(p.holds, [Span { a: words[from].s, b: words[to].e }]); p.remove_words(from, to) }
         .Clips { spans } => { for s in spans { p.cut(s) } }
         .Zoom { a: at } => { p.zooms = [z for z in p.zooms if z.a != at] }
         .Title { a: at } => { p.titles = [t.clone() for t in p.titles if t.a != at] }
         .Song => { p.music = .None }
+        .Shot { id: _ } => { a.reshoot(Op { op: "shot_remove" }); return }
     }
     let _ = a.commit(move p)
 }
@@ -398,6 +461,7 @@ fn restore(mut a: App) {
 
 fn split(mut a: App) {
     if !a.can_edit() { return }
+    if !a.plan.shots.is_empty() { a.trouble = .Some("A shot is one picture, so it can't be split. Ask for another shot instead, like “add a close-up after this one”."); return }
     let t = to_source(a.segs, a.time)
     if !a.pieces.any({ c => t > c.a + 0.05 && t < c.b - 0.05 }) { return }
     let p = a.session.plan()
@@ -682,5 +746,6 @@ pub fn App.pick_text(a: App) -> str {
         .Zoom { a: at } => "Zoom · ${clock(to_out(a.segs, at))}"
         .Title { a: at } => { let k = ""; for t in a.plan.titles { if t.a == at { k = t.kind.clone() } }; "${kind_label(k)} · ${clock(to_out(a.segs, at))}" }
         .Song => "Music"
+        .Shot { id: _ } => if a.shot_now() is .Some(i) { let s = a.plan.shots[i]; if s.name.is_empty() { "Shot ${i + 1}" } else { "Shot ${i + 1} · ${s.name}" } } else { "" }
     }
 }
